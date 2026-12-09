@@ -1,6 +1,7 @@
 import { getCookie } from "hono/cookie";
 import { firestoreAdd, firestoreGet, firestoreSet, verifyJwtHS256 } from "../lib/firebase.js";
 import { deriveSubkey, normalizeClientIp, timingSafeEqualString } from "../lib/crypto.js";
+import { memo, rateLimit, shouldLogOnce } from "../lib/cache.js";
 
 const PORTAL_ROLES = ["admin", "superadmin", "election_officer", "adviser", "advisor", "encoder"];
 const QR_SCAN_ASSIGNED_ROLES = new Set(["superadmin", "super", "admin", "election_officer", "adviser", "advisor"]);
@@ -19,11 +20,14 @@ export function getClientIp(c) {
   );
 }
 
-export async function isJtiRevoked(env, jti) {
+// Voters: KV-only check (+30s isolate cache) -> 0 Firestore reads per request.
+// Admin/staff tokens (`strict`): KV, then Firestore, so revocation is immediate everywhere.
+export async function isJtiRevoked(env, jti, { strict = false } = {}) {
   if (!jti) return false;
+  const kvHit = () => memo(`jti:${jti}`, 30_000, async () => !!(await env.EBOTO_CACHE.get(`revoked_jti:${jti}`).catch(() => null)));
   if (env.EBOTO_CACHE) {
-    const kv = await env.EBOTO_CACHE.get(`revoked_jti:${jti}`);
-    if (kv) return true;
+    if (await kvHit()) return true;
+    if (!strict) return false;
   }
   const doc = await firestoreGet(env, `revoked_jtis/${encodeURIComponent(jti)}`);
   return !!doc;
@@ -44,7 +48,7 @@ export async function requireAuth(c, next) {
   if (!token || token === "undefined" || token === "null") return c.json({ error: "Authentication required." }, 401);
   try {
     const decoded = await verifyJwtHS256(token, c.env.JWT_SECRET);
-    if (!decoded.jti || (await isJtiRevoked(c.env, decoded.jti))) {
+    if (!decoded.jti || (await isJtiRevoked(c.env, decoded.jti, { strict: decoded.role !== "voter" }))) {
       return c.json({ error: "Session revoked." }, 401);
     }
     c.set("user", decoded);
@@ -162,21 +166,17 @@ export async function isAdminRequest(c) {
     const token = bearer || getCookie(c, "__session") || "";
     if (!token) return false;
     const d = await verifyJwtHS256(token, c.env.JWT_SECRET);
-    if (!d.jti || (await isJtiRevoked(c.env, d.jti))) return false;
+    if (!d.jti || (await isJtiRevoked(c.env, d.jti, { strict: true }))) return false;
     return d.role === "admin" || d.role === "superadmin" || d.admin === true;
   } catch {
     return false;
   }
 }
 
-export async function checkRateLimitKV(env, key, maxHits, windowSeconds) {
-  if (!env.EBOTO_CACHE) return { limited: false };
-  const bucket = Math.floor(Date.now() / (windowSeconds * 1000));
-  const k = `rl:${key}:${bucket}`;
-  const cur = Number((await env.EBOTO_CACHE.get(k)) || 0);
-  if (cur >= maxHits) return { limited: true, count: cur };
-  await env.EBOTO_CACHE.put(k, String(cur + 1), { expirationTtl: windowSeconds });
-  return { limited: false, count: cur + 1 };
+// Memory-counted limiter (0 KV writes). KV is touched only when a key trips its limit.
+// Pass { shared: true } for brute-force-sensitive buckets so a block set in one isolate is honoured in all.
+export async function checkRateLimitKV(env, key, maxHits, windowSeconds, opts = {}) {
+  return rateLimit(env, key, maxHits, windowSeconds, opts);
 }
 
 export async function logAdminAction(c, action, meta = {}) {
@@ -198,6 +198,8 @@ export async function logAdminAction(c, action, meta = {}) {
 
 export async function logSecurityEvent(c, type, meta = {}) {
   try {
+    // Same type from the same IP at most once/minute -> protects the Firestore write quota under attack.
+    if (!shouldLogOnce(`sec:${type}:${getClientIp(c)}`)) return;
     await firestoreAdd(c.env, "security_logs", {
       type,
       ip: getClientIp(c),

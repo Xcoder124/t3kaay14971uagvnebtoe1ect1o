@@ -1,3 +1,4 @@
+import { memo } from "../lib/cache.js";
 import {
   firestoreAdd,
   firestoreCount,
@@ -112,7 +113,7 @@ export function registerDiagnosticsRoutes(app) {
   });
 
   app.get("/admin/alerts", requireAuth, requireRole("admin"), async (c) => {
-    const alerts = await getActiveAlerts(c.env);
+    const alerts = await memo("admin:alerts", 20_000, () => getActiveAlerts(c.env));
     return c.json(alerts);
   });
 
@@ -124,7 +125,7 @@ export function registerDiagnosticsRoutes(app) {
   });
 
   app.get("/admin/alerts/status", requireAuth, requireRole("admin"), async (c) => {
-    const activeAlerts = await getActiveAlerts(c.env);
+    const activeAlerts = await memo("admin:alerts", 20_000, () => getActiveAlerts(c.env));
     return c.json({
       totalActive: activeAlerts.length,
       hasCritical: activeAlerts.some((a) => a.level === "critical"),

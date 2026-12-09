@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getRecovery, putRecovery } from "./recovery-store.js";
 import {
   buildDeleteWrite,
   buildSetWrite,
@@ -1302,20 +1303,13 @@ export class QrRecoveryService {
           { merge: false, currentDocument: txDoc?._updateTime ? { updateTime: txDoc._updateTime } : { exists: false } }
         )
       );
-      writes.push(
-        buildSetWrite(
-          this.env,
-          `receipt_recovery/${voterId}`,
-          {
-            ballotKey: "assisted:" + F.txIdHex,
-            sealed: this.d.sealReceipt({ receipt: led.receipt, hash: led.hash, shardId: led.shardId }),
-            expiresAtMs: this.now() + ctx.settings.assistedReceiptTtlMinutes * 60000
-          },
-          { merge: false }
-        )
-      );
-
       await firestoreCommit(this.env, writes);
+      // Receipt recovery lives in R2 (written only after the atomic commit succeeded).
+      await putRecovery(this.env, voterId, {
+        ballotKey: "assisted:" + F.txIdHex,
+        sealed: this.d.sealReceipt({ receipt: led.receipt, hash: led.hash, shardId: led.shardId }),
+        expiresAtMs: this.now() + ctx.settings.assistedReceiptTtlMinutes * 60000
+      });
 
       if (this.d.afterCommit) {
         try {
@@ -1362,7 +1356,7 @@ export class QrRecoveryService {
     if (!t.found) return { status: "NONE" };
     if (t.outcome === "review") return { status: "REVIEW" };
     if (t.outcome !== "confirmed") return { status: "REJECTED" };
-    const r = await firestoreGet(this.env, `receipt_recovery/${voterId}`);
+    const r = await getRecovery(this.env, voterId);
     if (!r || r.ballotKey !== "assisted:" + txIdHex) return { status: "CONFIRMED" };
     const saved = openSealed(r.sealed);
     return saved

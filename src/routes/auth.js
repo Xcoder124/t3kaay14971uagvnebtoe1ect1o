@@ -49,7 +49,7 @@ export function registerAuthRoutes(app) {
   });
 
   app.post("/admin/login", async (c) => {
-    const rl = await checkRateLimitKV(c.env, `admlogin:${getClientIp(c)}`, 5, 900);
+    const rl = await checkRateLimitKV(c.env, `admlogin:${getClientIp(c)}`, 5, 900, { shared: true });
     if (rl.limited) return c.json({ error: "Too many login attempts. Please try again later." }, 429);
 
     const { idToken, captchaToken } = await c.req.json().catch(() => ({}));
@@ -138,7 +138,7 @@ export function registerAuthRoutes(app) {
     if (String(u?.role || "").toLowerCase() !== "superadmin") {
       return c.json({ success: false, error: "Only Super Admins can perform this action." }, 403);
     }
-    const rl = await checkRateLimitKV(c.env, `reauth:${getClientIp(c)}`, 10, 900);
+    const rl = await checkRateLimitKV(c.env, `reauth:${getClientIp(c)}`, 10, 900, { shared: true });
     if (rl.limited) return c.json({ success: false, error: "Too many failed confirmations. Try again later." }, 429);
 
     const { idToken } = await c.req.json().catch(() => ({}));

@@ -12,6 +12,8 @@ import { registerAiRoutes } from "./routes/ai.js";
 import { registerDiagnosticsRoutes, recordWorkerTelemetry } from "./routes/diagnostics.js";
 import { registerWhitelistRoutes } from "./routes/whitelist.js";
 import { getQrKeyring, registerQrRoutes } from "./routes/qr.js";
+import { invalidate } from "./lib/cache.js";
+import { getUnifiedConfig } from "./routes/settings.js";
 import {
   buildDeleteWrite,
   buildSetWrite,
@@ -65,6 +67,16 @@ app.use("*", async (c, next) => {
   recordWorkerTelemetry(c.req.path, c.res?.status || 200, Date.now() - start);
 });
 
+// Any admin mutation (or whitelist activation) drops this isolate's short-TTL caches so the admin sees
+// their own change instantly; other isolates catch up within <=20s.
+app.use("*", async (c, next) => {
+  await next();
+  const m = c.req.method;
+  if (m !== "GET" && m !== "OPTIONS" && m !== "HEAD" && (c.req.path.startsWith("/admin") || c.req.path.startsWith("/activate"))) {
+    invalidate();
+  }
+});
+
 registerAuthRoutes(app);
 registerSettingsRoutes(app);
 registerWhitelistRoutes(app);
@@ -82,19 +94,36 @@ app.onError((err, c) => {
   return c.json({ error: "Internal server error" }, 500);
 });
 
-async function runScheduledCleanup(env) {
+// Cron fires every 15 minutes. Heavy scans only run while an election is live; once per day (03:00 UTC slot)
+// a light housekeeping pass runs regardless.
+async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   const now = Date.now();
+  const d = new Date(scheduledTime);
+  const isDailySlot = d.getUTCHours() === 3 && d.getUTCMinutes() < 15;
+
+  let cfg = null;
+  try { cfg = await getUnifiedConfig(env); } catch (e) { console.error("[CRON] config read failed:", e?.message); }
+  const op = cfg?.operational || {};
+  const live = op.isLive === true;
+  const queueOn = live && op.isQueue === true;
+
+  // QR keyring activation / rotation is time-based and cheap -> always run.
+  try {
+    await getQrKeyring(env).tick();
+  } catch (e) {
+    console.error("[CRON] QR keyring tick error:", e?.message);
+  }
+
+  if (!live && !isDailySlot) return; // idle: ~1 config read + keyring tick per 15 min
+
   const writes = [];
 
-  for (const col of ["used_nonces", "receipt_recovery", "revoked_jtis"]) {
-    const expired = await firestoreRunQuery(env, col, {
-      where: [{ field: "expiresAtMs", op: "LESS_THAN", value: now }],
-      limit: 100
-    }).catch(() => []);
-    for (const doc of expired) {
-      writes.push(buildDeleteWrite(env, `${col}/${doc._docId}`));
-    }
-  }
+  // receipt_recovery (R2 lifecycle) and used_nonces (removed) no longer need sweeping.
+  const expired = await firestoreRunQuery(env, "revoked_jtis", {
+    where: [{ field: "expiresAtMs", op: "LESS_THAN", value: now }],
+    limit: 100
+  }).catch(() => []);
+  for (const doc of expired) writes.push(buildDeleteWrite(env, `revoked_jtis/${doc._docId}`));
 
   const activeAlerts = await firestoreRunQuery(env, "system_alerts", {
     where: [{ field: "active", op: "EQUAL", value: true }],
@@ -106,28 +135,22 @@ async function runScheduledCleanup(env) {
     }
   }
 
-  if (writes.length > 0) {
-    for (let i = 0; i < writes.length; i += 400) {
-      await firestoreCommit(env, writes.slice(i, i + 400)).catch((e) =>
-        console.error("[CRON] Cleanup commit error:", e?.message)
-      );
-    }
+  for (let i = 0; i < writes.length; i += 400) {
+    await firestoreCommit(env, writes.slice(i, i + 400)).catch((e) =>
+      console.error("[CRON] Cleanup commit error:", e?.message)
+    );
   }
 
-  try {
-    await getQrKeyring(env).tick();
-  } catch (e) {
-    console.error("[CRON] QR keyring tick error:", e?.message);
-  }
-
-  // Heal abandoned RTDB queue slots (>15 minutes old)
-  const queue = await rtdbGet(env, "queue").catch(() => null);
-  if (queue && typeof queue === "object") {
-    const maxAgeMs = 15 * 60 * 1000;
-    for (const [slotId, entry] of Object.entries(queue)) {
-      const joinedAt = Number(entry?.joinedAt || entry?.updatedAt || 0);
-      if (joinedAt > 0 && now - joinedAt > maxAgeMs) {
-        await rtdbRemove(env, `queue/${slotId}`).catch(() => {});
+  // Heal abandoned RTDB queue slots (>15 minutes old) - only while a queue is actually running.
+  if (queueOn) {
+    const queue = await rtdbGet(env, "queue").catch(() => null);
+    if (queue && typeof queue === "object") {
+      const maxAgeMs = 15 * 60 * 1000;
+      for (const [slotId, entry] of Object.entries(queue)) {
+        const joinedAt = Number(entry?.joinedAt || entry?.updatedAt || 0);
+        if (joinedAt > 0 && now - joinedAt > maxAgeMs) {
+          await rtdbRemove(env, `queue/${slotId}`).catch(() => {});
+        }
       }
     }
   }
@@ -136,6 +159,6 @@ async function runScheduledCleanup(env) {
 export default {
   fetch: app.fetch,
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runScheduledCleanup(env));
+    ctx.waitUntil(runScheduledCleanup(env, event.scheduledTime));
   }
 };

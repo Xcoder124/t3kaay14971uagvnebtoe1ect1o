@@ -251,7 +251,7 @@ export function registerQrRoutes(app) {
   app.post("/recovery/credential", requireAuth, requireRole("voter"), verifyCSRF, async (c) => {
     c.header("Cache-Control", "no-store");
     const ip = getClientIp(c);
-    if (!(await checkRateLimitKV(c.env, `qr_cred:${ip}`, 15, 60))) {
+    if ((await checkRateLimitKV(c.env, `qr_cred:${ip}`, 15, 60)).limited) {
       return c.json(errorBody("SERVER_UNAVAILABLE"), 429);
     }
     try {

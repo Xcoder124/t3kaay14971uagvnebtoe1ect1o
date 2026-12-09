@@ -1,3 +1,4 @@
+import { memo } from "../lib/cache.js";
 import {
   buildSetWrite,
   firestoreCommit,
@@ -411,11 +412,11 @@ export function registerWhitelistRoutes(app) {
   });
 
   app.get("/admin/whitelist-devices", requireAuth, requireRole("admin"), async (c) => {
-    const [strictSettings, devices, pendingTokens] = await Promise.all([
+    const [strictSettings, devices, pendingTokens] = await memo("admin:whitelist", 20_000, () => Promise.all([
       getStrictProtocolSettings(c.env),
       getActiveWhitelistedDevices(c.env),
       getPendingWhitelistTokens(c.env)
-    ]);
+    ]));
 
     const entries = [
       ...pendingTokens.map((t) => ({

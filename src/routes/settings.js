@@ -1,10 +1,16 @@
 import { firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbUpdate } from "../lib/firebase.js";
+import { memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
 import { gateMockElectionToggle, logAdminAction, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 import { buildAssistedDeviceStatusPayload, resolveAssistedDeviceForRequest } from "./whitelist.js";
 
 export async function getUnifiedConfig(env) {
+  // 3 reads/call -> 1 per 5s per isolate. Admin writes invalidate it (see index.js).
+  return memo("unifiedConfig", 5000, () => loadUnifiedConfig(env));
+}
+
+async function loadUnifiedConfig(env) {
   const [statusDoc, configDoc, rtdbStatus] = await Promise.all([
     firestoreGet(env, "settings/electionStatus"),
     firestoreGet(env, "settings/config"),

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { memo } from "../lib/cache.js";
 import { setCookie } from "hono/cookie";
 import {
   buildDeleteWrite,
@@ -39,6 +40,7 @@ import {
 import * as ElectionMgmt from "../lib/election-management.js";
 import { getUnifiedConfig } from "./settings.js";
 import { extractFacultyDeviceNumber, getSharedPcDeviceLimit, resolveAssistedDeviceForRequest } from "./whitelist.js";
+import { getRecovery, deleteRecovery } from "../lib/recovery-store.js";
 import { checkRateLimitKV, getClientIp, logAdminAction, logSecurityEvent, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 
 const QUEUE_MAX_ACTIVE = 70;
@@ -123,8 +125,8 @@ export function registerVoterRoutes(app) {
     const ip = getClientIp(c);
     const lvnTail = String(body.lvn || "anon").trim().slice(-6);
     const [ipRl, failRl] = await Promise.all([
-      checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900),
-      checkRateLimitKV(c.env, `vfail:${ip}`, 80, 900)
+      checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900, { shared: true }),
+      checkRateLimitKV(c.env, `vfail:${ip}`, 80, 900, { shared: true })
     ]);
     if (ipRl.limited) return c.json({ error: "Too many login attempts for this LVN. Please try again in 15 minutes." }, 429);
     if (failRl.limited) return c.json({ error: "Too many failed login attempts from this network. Please try again later." }, 429);
@@ -142,14 +144,16 @@ export function registerVoterRoutes(app) {
 
     const deviceFingerprint = getAssistedDeviceFingerprint(c);
     const [deviceDoc, unifiedConfig, assistedSession, voter] = await Promise.all([
-      firestoreGet(c.env, `device_tracking/${deviceFingerprint}`).catch(() => null),
+      rtdbGet(c.env, `deviceTracking/${deviceFingerprint}`).catch(() => null),
       getUnifiedConfig(c.env),
       resolveAssistedDeviceForRequest(c).catch(() => null),
       firestoreGet(c.env, `voters/${hashedLVN}`)
     ]);
 
-    if (deviceDoc) {
-      const usedLvns = Array.isArray(deviceDoc.lvns) ? deviceDoc.lvns : [];
+    // deviceTracking/{fingerprint}/{hashedLVN}: lastLoginMs  (RTDB: no per-write quota, atomic per child)
+    const deviceLvns = deviceDoc && typeof deviceDoc === "object" ? Object.keys(deviceDoc) : [];
+    if (deviceLvns.length) {
+      const usedLvns = deviceLvns;
       if (!usedLvns.includes(hashedLVN) && usedLvns.length >= 10) {
         return c.json({ error: "Device Limit Reached: Maximum 10 voters allowed per device." }, 403);
       }
@@ -206,12 +210,8 @@ export function registerVoterRoutes(app) {
       await joinQueue(c.env, hashedLVN, voter.grade || unifiedConfig.operational.activeGrade);
     }
 
-    const existingLvns = Array.isArray(deviceDoc?.lvns) ? deviceDoc.lvns : [];
-    if (!existingLvns.includes(hashedLVN)) {
-      await firestoreSet(c.env, `device_tracking/${deviceFingerprint}`, {
-        lvns: [...existingLvns, hashedLVN],
-        lastLoginMs: nowMs
-      });
+    if (!deviceLvns.includes(hashedLVN)) {
+      await rtdbSet(c.env, `deviceTracking/${deviceFingerprint}/${hashedLVN}`, nowMs).catch(() => {});
     }
 
     const existingSession = await rtdbGet(c.env, `activeSessions/${hashedLVN}`).catch(() => null);
@@ -501,7 +501,7 @@ export function registerVoterRoutes(app) {
 
     const [voterData, recoveryDoc] = await Promise.all([
       firestoreGet(c.env, `voters/${docId}`),
-      firestoreGet(c.env, `receipt_recovery/${docId}`)
+      getRecovery(c.env, docId)
     ]);
     if (!voterData) return c.json({ error: "Voter not found." }, 404);
 
@@ -564,9 +564,8 @@ export function registerVoterRoutes(app) {
         { merge: true, deleteFields: ["receipt", "lastBallotId", "ballotCommit", "votedAt", "votedAtMs"] }
       )
     );
-    if (recoveryDoc) writes.push(buildDeleteWrite(c.env, `receipt_recovery/${docId}`));
-
     await firestoreCommit(c.env, writes);
+    if (recoveryDoc) await deleteRecovery(c.env, docId);
     await rtdbSet(c.env, `voterStatus/${docId}`, { hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis() });
     await logAdminAction(c, "VOTER_RESET", { voterId: docId, ballotRevoked: revoked });
     return c.json({ success: true, ballotRevoked: revoked });
@@ -650,10 +649,10 @@ export function registerVoterRoutes(app) {
 
   app.get("/admin/manual-verifications", requireAuth, requireRole("admin"), async (c) => {
     const status = sanitizeInput(c.req.query("status") || "PENDING").toUpperCase();
-    const list = await firestoreRunQuery(c.env, "manual_verifications", {
+    const list = await memo(`admin:mv:${status}`, 20_000, () => firestoreRunQuery(c.env, "manual_verifications", {
       where: [["status", "==", status]],
       limit: 100
-    });
+    }));
     const items = list.map((x) => {
       const ms = toMillis(x.submittedAtMs || x.submittedAt);
       return { ...x, id: x._docId, submittedAt: ms ? new Date(ms).toISOString() : null };

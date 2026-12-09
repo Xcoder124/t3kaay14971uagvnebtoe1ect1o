@@ -31,6 +31,8 @@ import {
 import * as ElectionMgmt from "../lib/election-management.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
 import { r2PutJson } from "../lib/r2.js";
+import { memo } from "../lib/cache.js";
+import { deleteAllRecovery, getRecovery, putRecovery } from "../lib/recovery-store.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
 import { getQrKeyring } from "./qr.js";
 import { getUnifiedConfig } from "./settings.js";
@@ -330,7 +332,7 @@ export function registerVotingRoutes(app) {
     const retryKey = ballotRetryKey(c.env, hashedLVN, canonicalSelections);
 
     if (voter.hasVoted === true) {
-      const rec = await firestoreGet(c.env, `receipt_recovery/${hashedLVN}`);
+      const rec = await getRecovery(c.env, hashedLVN);
       const expMs = toMillis(rec?.expiresAt || rec?.expiresAtMs);
       if (rec && rec.ballotKey === retryKey && expMs > Date.now()) {
         const saved = openSealedJson(c.env, rec.sealed);
@@ -352,7 +354,6 @@ export function registerVotingRoutes(app) {
     }
 
     const shardId = `chain_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
-    const nonceKey = crypto.createHash("sha256").update(`${nonce}:${hashedLVN}`).digest("hex");
     const chainDoc = await firestoreGet(c.env, `_meta/${shardId}`);
     const prevHash = chainDoc?.hash || `GENESIS_${shardId}`;
     const sequence = Number(chainDoc?.count || 0) + 1;
@@ -362,7 +363,6 @@ export function registerVotingRoutes(app) {
 
     try {
       await firestoreCommit(c.env, [
-        buildSetWrite(c.env, `used_nonces/${nonceKey}`, { usedAtMs: nowMs }, { merge: false, currentDocument: { exists: false } }),
         buildSetWrite(
           c.env,
           `voters/${hashedLVN}`,
@@ -375,11 +375,6 @@ export function registerVotingRoutes(app) {
           { selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
           { merge: false, currentDocument: { exists: false } }
         ),
-        buildSetWrite(c.env, `receipt_recovery/${hashedLVN}`, {
-          ballotKey: retryKey,
-          sealed: sealJson(c.env, { receipt, hash: currentHash, shardId }),
-          expiresAtMs: nowMs + RECOVERY_TTL_MS
-        }, { merge: false }),
         buildSetWrite(
           c.env,
           `_meta/${shardId}`,
@@ -394,6 +389,14 @@ export function registerVotingRoutes(app) {
       }
       throw err;
     }
+
+    // Replay-safe receipt recovery now lives in R2 (not Firestore). Written only by the request that WON the
+    // atomic commit, so concurrent duplicates can never overwrite it with a receipt that isn't in the ledger.
+    await putRecovery(c.env, hashedLVN, {
+      ballotKey: retryKey,
+      sealed: sealJson(c.env, { receipt, hash: currentHash, shardId }),
+      expiresAtMs: nowMs + RECOVERY_TTL_MS
+    });
 
     const postTasks = [
       rtdbSet(c.env, `voterStatus/${hashedLVN}`, { hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
@@ -442,17 +445,14 @@ export function registerVotingRoutes(app) {
     const limit = Math.min(Math.max(parseInt(c.req.query("limit") || "50", 10), 1), 100);
     const cursor = c.req.query("cursor") || null;
 
-    const votes = await firestoreList(c.env, "votes");
-    votes.sort((a, b) => (toMillis(a.createdAtMs || a.createdAt) || 0) - (toMillis(b.createdAtMs || b.createdAt) || 0));
-
-    let filtered = votes;
-    if (cursor) {
-      const cMs = new Date(cursor).getTime();
-      if (Number.isFinite(cMs)) {
-        filtered = votes.filter((v) => (toMillis(v.createdAtMs || v.createdAt) || 0) > cMs);
-      }
-    }
-
+    const cMs = cursor ? new Date(cursor).getTime() : NaN;
+    const cacheKey = `pubrec:${limit}:${Number.isFinite(cMs) ? cMs : "first"}`;
+    const page = await memo(cacheKey, 15_000, async () => {
+      const q = { orderBy: [["createdAtMs", "ASCENDING"]], limit };
+      if (Number.isFinite(cMs)) q.startAfter = [cMs];
+      return firestoreRunQuery(c.env, "votes", q);
+    });
+    const filtered = page;
     const sliceDocs = filtered.slice(0, limit);
     let lastTimestamp = null;
     const receipts = sliceDocs.map((data) => {
@@ -470,7 +470,8 @@ export function registerVotingRoutes(app) {
       };
     });
 
-    const chainInfo = !cursor ? verifyVotesArray(votes) : null;
+    const last = !cursor ? await memo("last_integrity", 60_000, () => firestoreGet(c.env, "_meta/last_integrity").catch(() => null)) : null;
+    const chainInfo = last ? { valid: last.chainValid === true, totalVotes: last.verifiedCount } : null;
     c.header("Cache-Control", "no-store");
     return c.json({
       receipts,
@@ -478,7 +479,8 @@ export function registerVotingRoutes(app) {
       nextCursor: lastTimestamp,
       chainValid: chainInfo ? chainInfo.valid : undefined,
       pageVerified: chainInfo ? chainInfo.totalVotes : undefined,
-      verificationScope: chainInfo ? "full_ledger" : undefined,
+      verificationScope: chainInfo ? "last_integrity_check" : undefined,
+      verifiedAt: last?.checkedAtMs ? new Date(last.checkedAtMs).toISOString() : undefined,
       pageIntegrity: crypto.createHash("sha256").update(JSON.stringify(receipts.map((r) => r.blockHash))).digest("hex")
     });
   });
@@ -542,6 +544,7 @@ export function registerVotingRoutes(app) {
       chainValid: chainInfo.valid === true,
       countsMatch,
       checkedAtMs: Date.now(),
+      verifiedCount: chainInfo.totalVotes,
       message: chainInfo.message
     });
 
@@ -625,10 +628,12 @@ export function registerVotingRoutes(app) {
     for (const col of ["votes", "results", "_meta", "used_nonces", "receipt_recovery", "qr_recoveries", "qr_credentials", "qr_cred_by_voter"]) {
       await firestoreDeleteCollection(c.env, col);
     }
+    await deleteAllRecovery(c.env);
     const emptyDashboard = { stats: { total: 0, voted: 0, percentage: 0, grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
     await Promise.all([
       rtdbRemove(c.env, "voterStatus").catch(() => {}),
       rtdbRemove(c.env, "activeSessions").catch(() => {}),
+      rtdbRemove(c.env, "deviceTracking").catch(() => {}),
       firestoreSet(c.env, "aggregates/dashboard", emptyDashboard, false),
       r2PutJson(c.env, "public/results_public.json", emptyDashboard)
     ]);
@@ -653,6 +658,7 @@ export function registerVotingRoutes(app) {
       );
     }
     await firestoreDeleteCollection(c.env, "receipt_recovery");
+    await deleteAllRecovery(c.env);
     await logAdminAction(c, "PRIVACY_SCRUB", { scrubbed: toScrub.length });
     return c.json({ success: true, votersScrubbed: toScrub.length });
   });

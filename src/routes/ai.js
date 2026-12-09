@@ -62,7 +62,7 @@ async function trackDeviceAttemptKV(c, key, currentAttempts) {
 export function registerAiRoutes(app) {
   app.post("/ai/voters/add", requireAIService, async (c) => {
     const ip = getClientIp(c);
-    if (!(await checkRateLimitKV(c.env, `ai_mut:${ip}`, 30, 60))) {
+    if ((await checkRateLimitKV(c.env, `ai_mut:${ip}`, 30, 60)).limited) {
       return c.json({ error: "Too many AI registration requests. Please slow down." }, 429);
     }
 
