@@ -11,16 +11,15 @@ function sweep(now) {
   if (store.size >= MAX_ENTRIES) store.clear();
 }
 
-/** Return cached value for `key` or compute it. In-flight calls are shared (no stampede). */
+/** Return cached value for `key` or compute it. Stores resolved values (never cross-request Promises). */
 export async function memo(key, ttlMs, fn) {
   const now = Date.now();
   const hit = store.get(key);
-  if (hit && hit.exp > now) return hit.p;
+  if (hit && hit.exp > now) return hit.val;
   sweep(now);
-  const p = Promise.resolve().then(fn);
-  store.set(key, { exp: now + ttlMs, p });
-  p.catch(() => { if (store.get(key)?.p === p) store.delete(key); });
-  return p;
+  const val = await fn();
+  store.set(key, { exp: Date.now() + ttlMs, val });
+  return val;
 }
 
 /** Drop cached entries whose key starts with `prefix` (or everything when omitted). */
