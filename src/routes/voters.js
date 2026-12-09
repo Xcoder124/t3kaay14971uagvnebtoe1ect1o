@@ -126,7 +126,7 @@ export function registerVoterRoutes(app) {
     const lvnTail = String(body.lvn || "anon").trim().slice(-6);
     const [ipRl, failRl] = await Promise.all([
       checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900, { shared: true }),
-      checkRateLimitKV(c.env, `vfail:${ip}`, 80, 900, { shared: true })
+      checkRateLimitKV(c.env, `vfail:${ip}`, 1000, 900, { shared: true })
     ]);
     if (ipRl.limited) return c.json({ error: "Too many login attempts for this LVN. Please try again in 15 minutes." }, 429);
     if (failRl.limited) return c.json({ error: "Too many failed login attempts from this network. Please try again later." }, 429);
