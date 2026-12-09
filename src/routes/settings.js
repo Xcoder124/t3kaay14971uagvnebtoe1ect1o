@@ -3,7 +3,7 @@ import { invalidate, memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
 import { gateMockElectionToggle, logAdminAction, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
-import { buildAssistedDeviceStatusPayload, resolveAssistedDeviceForRequest } from "./whitelist.js";
+import { buildAssistedDeviceStatusPayload, getStrictProtocolSettings, resolveAssistedDeviceForRequest } from "./whitelist.js";
 
 export async function getUnifiedConfig(env) {
   // 3 reads/call -> 1 per 5s per isolate. Admin writes invalidate it (see index.js).
@@ -45,7 +45,7 @@ export function registerSettingsRoutes(app) {
   app.get("/settings", async (c) => {
     const [unified, strictProtocols] = await Promise.all([
       getUnifiedConfig(c.env),
-      memo("strictProtocols", 30000, () => firestoreGet(c.env, "settings/strictProtocols").catch(() => null))
+      getStrictProtocolSettings(c.env)
     ]);
     const nowMs = Date.now();
     const lifecycle = ElectionMgmt.deriveElectionLifecycle(unified, nowMs);
