@@ -1,4 +1,4 @@
-import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreList, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
+import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
 import { invalidate, memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
@@ -45,7 +45,7 @@ export function registerSettingsRoutes(app) {
   app.get("/settings", async (c) => {
     const [unified, strictProtocols] = await Promise.all([
       getUnifiedConfig(c.env),
-      firestoreGet(c.env, "settings/strictProtocols")
+      memo("strictProtocols", 30000, () => firestoreGet(c.env, "settings/strictProtocols").catch(() => null))
     ]);
     const nowMs = Date.now();
     const lifecycle = ElectionMgmt.deriveElectionLifecycle(unified, nowMs);
@@ -85,6 +85,7 @@ export function registerSettingsRoutes(app) {
     ]);
     const nowMs = Date.now();
     const lifecycle = ElectionMgmt.deriveElectionLifecycle(config, nowMs);
+    c.header("Cache-Control", "no-store");
     return c.json({
       success: true,
       serverTimeMs: nowMs,
@@ -97,6 +98,7 @@ export function registerSettingsRoutes(app) {
 
   app.get("/admin/settings/institution", requireAuth, requireRole("admin"), async (c) => {
     const doc = await firestoreGet(c.env, "settings/institutionProfile");
+    c.header("Cache-Control", "no-store");
     return c.json({ success: true, ...(doc || {}) });
   });
 
@@ -117,7 +119,7 @@ export function registerSettingsRoutes(app) {
     return c.json({ success: true, ...next });
   });
 
- app.post("/admin/system/status", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+  app.post("/admin/system/status", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     try {
       const body = await c.req.json().catch(() => ({}));
       const { isLive, isPaused, isQueue, expectedConfigVersion, reason } = body;
@@ -158,6 +160,7 @@ export function registerSettingsRoutes(app) {
           configVersion: nextVersion
         })
       ]);
+      invalidate("unifiedConfig");
       await logAdminAction(c, "UPDATE_SYSTEM_STATUS", { reason: sanitizeInput(reason || "") });
       return c.json({ success: true, message: "System status updated", configVersion: nextVersion, operational: nextConfig.operational, lifecycle });
     } catch (err) {
@@ -222,6 +225,7 @@ export function registerSettingsRoutes(app) {
           configVersion: nextVersion
         })
       ]);
+      invalidate("unifiedConfig");
       await logAdminAction(c, "SET_ELECTION_OPERATIONAL_STATE", { reason: sanitizeInput(body.reason || "") });
       return c.json({
         success: true,
@@ -271,6 +275,10 @@ export function registerSettingsRoutes(app) {
       }
 
       const totalVotersCount = await firestoreCount(c.env, "voters").catch(() => 0);
+      const nextLifecycle = ElectionMgmt.deriveElectionLifecycle(
+        { ...current, electionId: nextElectionId, operational: nextOp, schedule: nextSchedule, configVersion: nextVersion },
+        Date.now()
+      );
       const emptyDashboard = { stats: { total: totalVotersCount, voted: 0, percentage: "0.0", grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
       await Promise.all([
         firestoreSet(c.env, "settings/electionStatus", {
@@ -289,7 +297,7 @@ export function registerSettingsRoutes(app) {
           isPaused: false,
           isQueue: nextOp.isQueue === true,
           isMockElection: nextOp.isMockElection === true,
-          lifecycleState: "UNCONFIGURED",
+          lifecycleState: nextLifecycle.state || "UNCONFIGURED",
           configVersion: nextVersion
         }),
         rtdbRemove(c.env, "voterStatus").catch(() => {}),
@@ -315,20 +323,32 @@ export function registerSettingsRoutes(app) {
   });
 
   app.post("/admin/settings/schedule", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const current = await getUnifiedConfig(c.env);
-    if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
-      return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
-    }
-    const check = ElectionMgmt.validateScheduleUpdate(current, { registration: body.registration, voting: body.voting }, Date.now());
-    if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
+    try {
+      const body = await c.req.json().catch(() => ({}));
+      const current = await loadUnifiedConfig(c.env);
+      if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
+        return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
+      }
+      const check = ElectionMgmt.validateScheduleUpdate(current, { registration: body.registration, voting: body.voting }, Date.now());
+      if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
-    const nextVersion = current.configVersion + 1;
-    const nextConfig = { ...current, schedule: check.nextSchedule, configVersion: nextVersion };
-    const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
-    await firestoreSet(c.env, "settings/electionStatus", { configVersion: nextVersion, schedule: nextConfig.schedule });
-    await logAdminAction(c, "UPDATE_ELECTION_SCHEDULE", { reason: sanitizeInput(body.reason || "") });
-    return c.json({ success: true, configVersion: nextVersion, schedule: nextConfig.schedule, lifecycle });
+      const nextVersion = current.configVersion + 1;
+      const nextConfig = { ...current, schedule: check.nextSchedule, configVersion: nextVersion };
+      const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
+      await Promise.all([
+        firestoreSet(c.env, "settings/electionStatus", { configVersion: nextVersion, schedule: nextConfig.schedule }),
+        rtdbUpdate(c.env, "status", {
+          lifecycleState: lifecycle.state || "UNCONFIGURED",
+          configVersion: nextVersion
+        })
+      ]);
+      invalidate("unifiedConfig");
+      await logAdminAction(c, "UPDATE_ELECTION_SCHEDULE", { reason: sanitizeInput(body.reason || "") });
+      return c.json({ success: true, configVersion: nextVersion, schedule: nextConfig.schedule, lifecycle });
+    } catch (err) {
+      console.error("[POST /admin/settings/schedule]", err);
+      return c.json({ error: err?.message || "Failed to update election schedule" }, 500);
+    }
   });
 
   app.get("/admin/election/audit", requireAuth, requireRole("admin"), async (c) => {
@@ -360,6 +380,7 @@ export function registerSettingsRoutes(app) {
     const n = Math.floor(Number(maxDevices));
     if (!Number.isFinite(n) || n < 1 || n > 60) return c.json({ error: "Maximum devices must be between 1 and 60." }, 400);
     await firestoreSet(c.env, "settings/strictProtocols", { maxDevices: n });
+    invalidate("strictProtocols");
     await logAdminAction(c, "UPDATE_STRICT_PROTOCOLS", { maxDevices: n });
     return c.json({ success: true, maxDevices: n });
   });
