@@ -421,6 +421,10 @@ export function registerVotingRoutes(app) {
       getUnifiedConfig(c.env)
     ]);
     const dashboard = aggDoc || (await rebuildAggregates(c.env));
+    if (dashboard && dashboard.stats && !Number(dashboard.stats.total)) {
+      const liveTotal = await firestoreCount(c.env, "voters").catch(() => 0);
+      if (liveTotal > 0) dashboard.stats.total = liveTotal;
+    }
     const lifecycle = ElectionMgmt.deriveElectionLifecycle(unified, Date.now());
     const isOpenNow = lifecycle.canVoteNow === true;
     c.header("Cache-Control", "no-store");
