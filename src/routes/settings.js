@@ -1,4 +1,4 @@
-import { buildSetWrite, firestoreCommit, firestoreGet, firestoreList, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
+import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreList, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
 import { invalidate, memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
@@ -16,8 +16,14 @@ async function loadUnifiedConfig(env) {
     firestoreGet(env, "settings/config"),
     rtdbGet(env, "status").catch(() => ({}))
   ]);
+  const doc = statusDoc || {};
+  if (!doc.electionId || !/^[A-Za-z0-9]{10}$/.test(String(doc.electionId))) {
+    const persistentId = ElectionMgmt.generateElectionId();
+    doc.electionId = persistentId;
+    await firestoreSet(env, "settings/electionStatus", { electionId: persistentId }, true).catch(() => {});
+  }
   return ElectionMgmt.migrateLegacyConfig({
-    electionStatusDoc: statusDoc || {},
+    electionStatusDoc: doc,
     configDoc: configDoc || {},
     rtdbStatus: rtdbStatus || {}
   });
@@ -264,7 +270,8 @@ export function registerSettingsRoutes(app) {
         );
       }
 
-      const emptyDashboard = { stats: { total: 0, voted: 0, percentage: "0.0", grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
+      const totalVotersCount = await firestoreCount(c.env, "voters").catch(() => 0);
+      const emptyDashboard = { stats: { total: totalVotersCount, voted: 0, percentage: "0.0", grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
       await Promise.all([
         firestoreSet(c.env, "settings/electionStatus", {
           configVersion: nextVersion,
