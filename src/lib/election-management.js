@@ -201,7 +201,7 @@ function migrateLegacyConfig({ electionStatusDoc = {}, configDoc = {}, rtdbStatu
 
     return {
         configVersion,
-        electionId: (electionStatusDoc.electionId && /^[A-Za-z0-9]{10}$/.test(String(electionStatusDoc.electionId))) ? String(electionStatusDoc.electionId) : generateElectionId(),
+        electionId: String(electionStatusDoc.electionId || ""),
         timezone: ELECTION_TIMEZONE,
         operational: {
             isLive,
