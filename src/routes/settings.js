@@ -111,111 +111,123 @@ export function registerSettingsRoutes(app) {
     return c.json({ success: true, ...next });
   });
 
-  app.post("/admin/system/status", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    const { isLive, isPaused, isQueue, expectedConfigVersion, reason } = body;
-    if (typeof isLive !== "boolean" && typeof isPaused !== "boolean" && typeof isQueue !== "boolean") {
-      return c.json({ error: "Invalid status values" }, 400);
-    }
-    const current = await getUnifiedConfig(c.env);
-    if (expectedConfigVersion != null && Number(expectedConfigVersion) !== current.configVersion) {
-      return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
-    }
-    const activeSessionCount = await getActiveSessionCount(c.env);
-    const check = ElectionMgmt.validateOperationalUpdate(current, { isLive, isPaused, isQueue }, { activeSessionCount, nowMs: Date.now() });
-    if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
+ app.post("/admin/system/status", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}));
+      const { isLive, isPaused, isQueue, expectedConfigVersion, reason } = body;
+      if (typeof isLive !== "boolean" && typeof isPaused !== "boolean" && typeof isQueue !== "boolean") {
+        return c.json({ error: "Invalid status values" }, 400);
+      }
+      const current = await loadUnifiedConfig(c.env);
+      if (expectedConfigVersion != null && Number(expectedConfigVersion) !== current.configVersion) {
+        return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
+      }
+      const activeSessionCount = await getActiveSessionCount(c.env);
+      const check = ElectionMgmt.validateOperationalUpdate(current, { isLive, isPaused, isQueue }, { activeSessionCount, nowMs: Date.now() });
+      if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
-    const nextVersion = current.configVersion + 1;
-    const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
-    const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
-    const u = c.get("user");
+      const nextVersion = current.configVersion + 1;
+      const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
+      const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
+      const u = c.get("user");
 
-    await Promise.all([
-      firestoreSet(c.env, "settings/electionStatus", {
-        configVersion: nextVersion,
-        electionId: nextConfig.electionId,
-        timezone: nextConfig.timezone,
-        isPaused: nextConfig.operational.isPaused === true,
-        activeGrade: nextConfig.operational.activeGrade,
-        gradeSessions: nextConfig.operational.gradeSessions,
-        votingTimeLimitMinutes: nextConfig.operational.votingTimeLimitMinutes,
-        schedule: nextConfig.schedule,
-        updatedBy: u?.email || "admin"
-      }),
-      rtdbUpdate(c.env, "status", {
-        isLive: nextConfig.operational.isLive === true,
-        isPaused: nextConfig.operational.isPaused === true,
-        isQueue: nextConfig.operational.isQueue === true,
-        isMockElection: nextConfig.operational.isMockElection === true,
-        lifecycleState: lifecycle.state,
-        configVersion: nextVersion
-      })
-    ]);
-    await logAdminAction(c, "UPDATE_SYSTEM_STATUS", { reason: sanitizeInput(reason || "") });
-    return c.json({ success: true, message: "System status updated", configVersion: nextVersion, operational: nextConfig.operational, lifecycle });
+      await Promise.all([
+        firestoreSet(c.env, "settings/electionStatus", {
+          configVersion: nextVersion,
+          electionId: nextConfig.electionId ?? null,
+          timezone: nextConfig.timezone || "Asia/Manila",
+          isPaused: nextConfig.operational.isPaused === true,
+          activeGrade: nextConfig.operational.activeGrade ?? null,
+          gradeSessions: nextConfig.operational.gradeSessions || {},
+          votingTimeLimitMinutes: nextConfig.operational.votingTimeLimitMinutes ?? 15,
+          schedule: nextConfig.schedule || {},
+          updatedBy: u?.email || "admin"
+        }),
+        rtdbUpdate(c.env, "status", {
+          isLive: nextConfig.operational.isLive === true,
+          isPaused: nextConfig.operational.isPaused === true,
+          isQueue: nextConfig.operational.isQueue === true,
+          isMockElection: nextConfig.operational.isMockElection === true,
+          lifecycleState: lifecycle.state || "UNCONFIGURED",
+          configVersion: nextVersion
+        })
+      ]);
+      await logAdminAction(c, "UPDATE_SYSTEM_STATUS", { reason: sanitizeInput(reason || "") });
+      return c.json({ success: true, message: "System status updated", configVersion: nextVersion, operational: nextConfig.operational, lifecycle });
+    } catch (err) {
+      console.error("[POST /admin/system/status]", err);
+      return c.json({ error: err?.message || "Failed to update system status" }, 500);
+    }
   });
 
-  app.post("/admin/settings/session", requireAuth, requireRole("admin"), verifyCSRF, gateMockElectionToggle, async (c) => {
-    const body = c.get("parsedBody") || (await c.req.json().catch(() => ({})));
-    const current = await getUnifiedConfig(c.env);
-    if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
-      return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
-    }
-    const resolvedTimeLimit = body.votingTimeLimitMinutes !== undefined
-      ? body.votingTimeLimitMinutes
-      : (body.voterTime !== undefined && body.voterTime !== "" ? Number(body.voterTime) : undefined);
+  pp.post("/admin/settings/session", requireAuth, requireRole("admin"), verifyCSRF, gateMockElectionToggle, async (c) => {
+    try {
+      const body = c.get("parsedBody") || (await c.req.json().catch(() => ({})));
+      const current = await loadUnifiedConfig(c.env);
+      if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
+        return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
+      }
+      const resolvedTimeLimit = body.votingTimeLimitMinutes !== undefined
+        ? body.votingTimeLimitMinutes
+        : (body.voterTime !== undefined && body.voterTime !== "" ? Number(body.voterTime) : undefined);
 
-    const activeSessionCount = await getActiveSessionCount(c.env);
-    const check = ElectionMgmt.validateOperationalUpdate(
-      current,
-      {
-        isLive: body.isLive,
-        isPaused: body.isPaused,
-        isQueue: body.isQueue,
-        isMockElection: body.isMockElection,
-        activeGrade: body.activeGrade,
-        gradeSessions: body.gradeSessions,
-        votingTimeLimitMinutes: resolvedTimeLimit
-      },
-      { activeSessionCount, nowMs: Date.now() }
-    );
-    if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
+      const activeSessionCount = await getActiveSessionCount(c.env);
+      const check = ElectionMgmt.validateOperationalUpdate(
+        current,
+        {
+          isLive: body.isLive,
+          isPaused: body.isPaused,
+          isQueue: body.isQueue,
+          isMockElection: body.isMockElection,
+          activeGrade: body.activeGrade,
+          gradeSessions: body.gradeSessions,
+          votingTimeLimitMinutes: resolvedTimeLimit
+        },
+        { activeSessionCount, nowMs: Date.now() }
+      );
+      if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
-    const nextVersion = current.configVersion + 1;
-    const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
-    const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
-    const u = c.get("user");
+      const nextVersion = current.configVersion + 1;
+      const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
+      const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
+      const u = c.get("user");
 
-    await Promise.all([
-      firestoreSet(c.env, "settings/electionStatus", {
+      await Promise.all([
+        firestoreSet(c.env, "settings/electionStatus", {
+          configVersion: nextVersion,
+          electionId: nextConfig.electionId ?? null,
+          timezone: nextConfig.timezone || "Asia/Manila",
+          isPaused: nextConfig.operational.isPaused === true,
+          activeGrade: nextConfig.operational.activeGrade ?? null,
+          gradeSessions: nextConfig.operational.gradeSessions || {},
+          votingTimeLimitMinutes: nextConfig.operational.votingTimeLimitMinutes ?? 15,
+          schedule: nextConfig.schedule || {},
+          updatedBy: u?.email || "admin"
+        }),
+        firestoreSet(c.env, "settings/config", {
+          voterTimeoutMinutes: nextConfig.operational.votingTimeLimitMinutes ?? 15
+        }),
+        rtdbUpdate(c.env, "status", {
+          isLive: nextConfig.operational.isLive === true,
+          isPaused: nextConfig.operational.isPaused === true,
+          isQueue: nextConfig.operational.isQueue === true,
+          isMockElection: nextConfig.operational.isMockElection === true,
+          lifecycleState: lifecycle.state || "UNCONFIGURED",
+          configVersion: nextVersion
+        })
+      ]);
+      await logAdminAction(c, "SET_ELECTION_OPERATIONAL_STATE", { reason: sanitizeInput(body.reason || "") });
+      return c.json({
+        success: true,
         configVersion: nextVersion,
-        electionId: nextConfig.electionId,
-        timezone: nextConfig.timezone,
-        isPaused: nextConfig.operational.isPaused === true,
-        activeGrade: nextConfig.operational.activeGrade,
-        gradeSessions: nextConfig.operational.gradeSessions,
-        votingTimeLimitMinutes: nextConfig.operational.votingTimeLimitMinutes,
-        schedule: nextConfig.schedule,
-        updatedBy: u?.email || "admin"
-      }),
-      firestoreSet(c.env, "settings/config", { voterTimeoutMinutes: nextConfig.operational.votingTimeLimitMinutes }),
-      rtdbUpdate(c.env, "status", {
-        isLive: nextConfig.operational.isLive === true,
-        isPaused: nextConfig.operational.isPaused === true,
-        isQueue: nextConfig.operational.isQueue === true,
-        isMockElection: nextConfig.operational.isMockElection === true,
-        lifecycleState: lifecycle.state,
-        configVersion: nextVersion
-      })
-    ]);
-    await logAdminAction(c, "SET_ELECTION_OPERATIONAL_STATE", { reason: sanitizeInput(body.reason || "") });
-    return c.json({
-      success: true,
-      configVersion: nextVersion,
-      operational: nextConfig.operational,
-      lifecycle,
-      ...nextConfig.operational
-    });
+        operational: nextConfig.operational,
+        lifecycle,
+        ...nextConfig.operational
+      });
+    } catch (err) {
+      console.error("[POST /admin/settings/session]", err);
+      return c.json({ error: err?.message || "Failed to update session settings" }, 500);
+    }
   });
 
   app.post("/admin/settings/schedule", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
