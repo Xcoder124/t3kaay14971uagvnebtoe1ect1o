@@ -116,12 +116,18 @@ export function buildAssistedDeviceStatusPayload(data, expiresAtMs) {
 }
 
 export async function getStrictProtocolSettings(env) {
-  const doc = await firestoreGet(env, "settings/strictProtocols").catch(() => null);
-  const raw = Number(doc?.maxDevices);
-  const maxDevices = Number.isFinite(raw)
-    ? Math.min(STRICT_PROTOCOLS_MAX_LIMIT, Math.max(1, raw))
-    : STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES;
-  return { maxDevices };
+  return memo("strictProtocols", 30000, async () => {
+    const doc = await firestoreGet(env, "settings/strictProtocols").catch(() => null);
+    if (!doc) {
+      await firestoreSet(env, "settings/strictProtocols", { maxDevices: STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES }, true).catch(() => {});
+      return { maxDevices: STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES };
+    }
+    const raw = Number(doc?.maxDevices);
+    const maxDevices = Number.isFinite(raw)
+      ? Math.min(STRICT_PROTOCOLS_MAX_LIMIT, Math.max(1, raw))
+      : STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES;
+    return { maxDevices };
+  });
 }
 
 export async function getActiveWhitelistedDevices(env) {
