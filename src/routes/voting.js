@@ -31,7 +31,7 @@ import {
 import * as ElectionMgmt from "../lib/election-management.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
 import { r2PutJson } from "../lib/r2.js";
-import { memo } from "../lib/cache.js";
+import { invalidate, memo } from "../lib/cache.js";
 import { deleteAllRecovery, getRecovery, putRecovery } from "../lib/recovery-store.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
 import { getQrKeyring } from "./qr.js";
@@ -231,12 +231,17 @@ export async function rebuildAggregates(env) {
     });
   }
 
+  const cfg = await getUnifiedConfig(env).catch(() => null);
+  const curEid = cfg?.electionId || null;
+  const hasScopedVotes = curEid && votes.some((v) => v.electionId === curEid);
+  const scopedVotes = hasScopedVotes ? votes.filter((v) => v.electionId === curEid) : votes;
+
   const revokedReceipts = new Set();
-  for (const v of votes) {
+  for (const v of scopedVotes) {
     if (v.type === "REVOCATION" && v.targetReceipt) revokedReceipts.add(v.targetReceipt);
   }
 
-  for (const v of votes) {
+  for (const v of scopedVotes) {
     if (v.type === "REVOCATION" || revokedReceipts.has(v.receipt)) continue;
     const grade = String(v.grade || "Unknown");
     stats.voted++;
@@ -528,16 +533,33 @@ export function registerVotingRoutes(app) {
   });
 
   app.post("/admin/integrity-check", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const [votes, totalVoteDocs, revocations, votedVoters, aggDoc] = await Promise.all([
+    const [allVotes, votedVoters, aggDoc, unified] = await Promise.all([
       firestoreList(c.env, "votes"),
-      firestoreCount(c.env, "votes"),
-      firestoreCount(c.env, "votes", [["type", "==", "REVOCATION"]]),
       firestoreCount(c.env, "voters", [["hasVoted", "==", true]]),
-      firestoreGet(c.env, "aggregates/dashboard")
+      firestoreGet(c.env, "aggregates/dashboard"),
+      getUnifiedConfig(c.env).catch(() => null)
     ]);
+    const curEid = unified?.electionId || null;
+    const hasScoped = curEid && allVotes.some((v) => v.electionId === curEid);
+    const votes = hasScoped ? allVotes.filter((v) => v.electionId === curEid) : allVotes;
+
     const chainInfo = verifyVotesArray(votes);
-    const activeBallots = Math.max(0, totalVoteDocs - 2 * revocations);
-    const aggregateVoted = Number(aggDoc?.stats?.voted ?? 0);
+    const revokedReceipts = new Set();
+    let revocations = 0;
+    for (const v of votes) {
+      if (v.type === "REVOCATION") {
+        revocations++;
+        if (v.targetReceipt) revokedReceipts.add(v.targetReceipt);
+      }
+    }
+    const activeBallots = votes.filter((v) => v.type !== "REVOCATION" && !revokedReceipts.has(v.receipt)).length;
+    let aggregateVoted = Number(aggDoc?.stats?.voted ?? 0);
+
+    // If ballots and voter flags match but dashboard aggregate was stale, sync aggregate immediately
+    if (chainInfo.valid && activeBallots === votedVoters && aggregateVoted !== activeBallots) {
+      const rebuilt = await rebuildAggregates(c.env).catch(() => null);
+      if (rebuilt?.stats?.voted != null) aggregateVoted = Number(rebuilt.stats.voted);
+    }
     const countsMatch = activeBallots === votedVoters && activeBallots === aggregateVoted;
 
     await firestoreSet(c.env, "_meta/last_integrity", {
@@ -560,10 +582,13 @@ export function registerVotingRoutes(app) {
         { chainInfo, activeBallots, votedVoters, aggregateVoted }
       );
     } else {
-      await clearResolvedAlerts(c.env, "vote_integrity");
+      await clearResolvedAlerts(c.env, ["vote_integrity", "aggregate_mismatch"]);
     }
 
+    invalidate("last_integrity");
+    invalidate("admin:alerts");
     await logAdminAction(c, "RUN_VOTE_INTEGRITY_CHECK", { chainValid: chainInfo.valid, activeBallots, votedVoters, aggregateVoted, countsMatch });
+    c.header("Cache-Control", "no-store");
     return c.json({
       success: true,
       checkedAt: new Date().toISOString(),
@@ -574,7 +599,9 @@ export function registerVotingRoutes(app) {
 
   app.post("/admin/retally", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     const dashboard = await rebuildAggregates(c.env);
-    await clearResolvedAlerts(c.env, "vote_integrity");
+    await clearResolvedAlerts(c.env, ["vote_integrity", "aggregate_mismatch"]);
+    invalidate("last_integrity");
+    invalidate("admin:alerts");
     await logAdminAction(c, "RETALLY_VOTES", { totalVoted: dashboard.stats.voted });
     return c.json({ success: true, message: `Re-tally complete. Verified Votes: ${dashboard.stats.voted}.` });
   });

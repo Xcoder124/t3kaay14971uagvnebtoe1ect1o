@@ -1,5 +1,5 @@
-import { firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbUpdate } from "../lib/firebase.js";
-import { memo } from "../lib/cache.js";
+import { buildSetWrite, firestoreCommit, firestoreGet, firestoreList, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
+import { invalidate, memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
 import { gateMockElectionToggle, logAdminAction, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
@@ -160,7 +160,7 @@ export function registerSettingsRoutes(app) {
     }
   });
 
-  pp.post("/admin/settings/session", requireAuth, requireRole("admin"), verifyCSRF, gateMockElectionToggle, async (c) => {
+  app.post("/admin/settings/session", requireAuth, requireRole("admin"), verifyCSRF, gateMockElectionToggle, async (c) => {
     try {
       const body = c.get("parsedBody") || (await c.req.json().catch(() => ({})));
       const current = await loadUnifiedConfig(c.env);
@@ -227,6 +227,83 @@ export function registerSettingsRoutes(app) {
     } catch (err) {
       console.error("[POST /admin/settings/session]", err);
       return c.json({ error: err?.message || "Failed to update session settings" }, 500);
+    }
+  });
+
+
+  app.post("/admin/election/new-session", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}));
+      const current = await loadUnifiedConfig(c.env);
+      const nextElectionId = ElectionMgmt.generateElectionId();
+      const nextVersion = current.configVersion + 1;
+      const nextSchedule = JSON.parse(JSON.stringify(current.schedule || {}));
+      if (nextSchedule.voting) {
+        nextSchedule.voting.formallyClosed = false;
+        nextSchedule.voting.closedAtMs = null;
+      }
+      const nextOp = {
+        ...current.operational,
+        isLive: false,
+        isPaused: false
+      };
+      const u = c.get("user");
+
+      // Reset global voter cast flags so all unified voters can vote in the new organization's election
+      const votedVoters = await firestoreRunQuery(c.env, "voters", { where: [["hasVoted", "==", true]] }).catch(() => []);
+      if (votedVoters.length > 0) {
+        await firestoreCommit(
+          c.env,
+          votedVoters.map((v) =>
+            buildSetWrite(c.env, `voters/${v._docId}`, {
+              hasVoted: false,
+              integrityStatus: "PENDING",
+              votingStatus: "PENDING"
+            }, { merge: true })
+          )
+        );
+      }
+
+      const emptyDashboard = { stats: { total: 0, voted: 0, percentage: "0.0", grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
+      await Promise.all([
+        firestoreSet(c.env, "settings/electionStatus", {
+          configVersion: nextVersion,
+          electionId: nextElectionId,
+          timezone: current.timezone || "Asia/Manila",
+          isPaused: false,
+          activeGrade: nextOp.activeGrade ?? null,
+          gradeSessions: nextOp.gradeSessions || {},
+          votingTimeLimitMinutes: nextOp.votingTimeLimitMinutes ?? 15,
+          schedule: nextSchedule,
+          updatedBy: u?.email || "admin"
+        }),
+        rtdbUpdate(c.env, "status", {
+          isLive: false,
+          isPaused: false,
+          isQueue: nextOp.isQueue === true,
+          isMockElection: nextOp.isMockElection === true,
+          lifecycleState: "UNCONFIGURED",
+          configVersion: nextVersion
+        }),
+        rtdbRemove(c.env, "voterStatus").catch(() => {}),
+        firestoreSet(c.env, "aggregates/dashboard", emptyDashboard, false)
+      ]);
+
+      invalidate();
+      await logAdminAction(c, "START_NEW_ELECTION_SESSION", {
+        electionId: nextElectionId,
+        orgName: sanitizeInput(body.orgName || ""),
+        resetVoters: votedVoters.length
+      });
+      return c.json({
+        success: true,
+        electionId: nextElectionId,
+        configVersion: nextVersion,
+        resetVoters: votedVoters.length
+      });
+    } catch (err) {
+      console.error("[POST /admin/election/new-session]", err);
+      return c.json({ error: err?.message || "Failed to start new election session" }, 500);
     }
   });
 

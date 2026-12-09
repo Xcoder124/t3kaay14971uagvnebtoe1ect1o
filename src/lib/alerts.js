@@ -1,5 +1,6 @@
 import { firestoreAdd, firestoreCommit, firestoreGet, firestoreRunQuery, firestoreSet, buildSetWrite } from "./firebase.js";
 import { toMillis } from "./crypto.js";
+import { invalidate } from "./cache.js";
 
 export const ALERT_FIX_INSTRUCTIONS = {
   candidate_sync: {
@@ -78,6 +79,7 @@ export async function createAlert(env, type, level, title, message, meta = {}, e
     };
     if (expiresInMs) alertData.expiresAtMs = now + expiresInMs;
     await firestoreSet(env, `system_alerts/${encodeURIComponent(type)}`, alertData, false);
+    invalidate("admin:alerts");
     return type;
   } catch (e) {
     console.error("[ALERT] createAlert failed:", e.message);
@@ -87,9 +89,12 @@ export async function createAlert(env, type, level, title, message, meta = {}, e
 
 export async function clearResolvedAlerts(env, type) {
   try {
-    const docs = await firestoreRunQuery(env, "system_alerts", {
-      where: [["type", "==", type], ["active", "==", true]]
+    const types = Array.isArray(type) ? type : [type];
+    const activeDocs = await firestoreRunQuery(env, "system_alerts", {
+      where: [["active", "==", true]],
+      limit: 50
     });
+    const docs = activeDocs.filter((d) => types.includes(d.type) || types.includes(d._docId));
     if (docs.length === 0) return 0;
     const now = Date.now();
     const writes = docs.map((d) =>
@@ -100,7 +105,21 @@ export async function clearResolvedAlerts(env, type) {
         resolutionType: "auto"
       })
     );
-    await firestoreCommit(env, writes);
+    await Promise.all([
+      firestoreCommit(env, writes),
+      ...docs.map((d) =>
+        firestoreAdd(env, "alert_logs", {
+          ...d,
+          originalAlertId: d._docId,
+          active: false,
+          resolved: true,
+          resolvedAtMs: now,
+          resolutionType: "auto",
+          loggedAtMs: now
+        }).catch(() => {})
+      )
+    ]);
+    invalidate("admin:alerts");
     return docs.length;
   } catch (e) {
     console.error("[ALERT] clearResolvedAlerts failed:", e.message);
@@ -146,6 +165,7 @@ export async function dismissAlert(env, alertId, adminId = "system", actorRole =
       dismissedBy: adminId
     })
   ]);
+  invalidate("admin:alerts");
   return { success: true };
 }
 
@@ -156,6 +176,7 @@ export async function acknowledgeAlert(env, alertId) {
     acknowledged: true,
     acknowledgedAtMs: Date.now()
   });
+  invalidate("admin:alerts");
   return { success: true };
 }
 
@@ -179,7 +200,11 @@ export async function detectSystemHealth(env) {
     const start = Date.now();
     await firestoreGet(env, "settings/config");
     const latency = Date.now() - start;
-    if (latency > 1000) warnings++;
+    if (latency > 1000) {
+      warnings++;
+    } else {
+      await clearResolvedAlerts(env, ["slow_db", "slow_database", "database_error", "firebase_error"]);
+    }
 
     const requiredEnv = ["FIREBASE_PROJECT_ID", "FIREBASE_CLIENT_EMAIL", "FIREBASE_PRIVATE_KEY", "JWT_SECRET", "ADMIN_KEY"];
     const missingEnv = requiredEnv.filter((k) => !env[k]);

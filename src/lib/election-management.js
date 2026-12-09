@@ -15,6 +15,21 @@ const moduleShim = { exports: {} };
  */
 
 const ELECTION_TIMEZONE = "Asia/Manila";
+
+function generateElectionId() {
+    const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const lower = "abcdefghijklmnopqrstuvwxyz";
+    const nums = "0123456789";
+    const all = upper + lower + nums;
+    const pick = (chars) => chars[Math.floor(Math.random() * chars.length)];
+    const arr = [pick(upper), pick(lower), pick(nums)];
+    for (let i = 3; i < 10; i++) arr.push(pick(all));
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr.join("");
+}
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000; // UTC+08:00 (Philippines has no DST)
 
 const SUPPORTED_GRADES = ["7", "8", "9", "10", "11", "12"];
@@ -186,7 +201,7 @@ function migrateLegacyConfig({ electionStatusDoc = {}, configDoc = {}, rtdbStatu
 
     return {
         configVersion,
-        electionId: String(electionStatusDoc.electionId || "sslg-2027"),
+        electionId: (electionStatusDoc.electionId && /^[A-Za-z0-9]{10}$/.test(String(electionStatusDoc.electionId))) ? String(electionStatusDoc.electionId) : generateElectionId(),
         timezone: ELECTION_TIMEZONE,
         operational: {
             isLive,
@@ -568,6 +583,31 @@ function validateScheduleUpdate(currentConfig, payload, nowMs = Date.now()) {
         }
     }
 
+    if (!errors.registration && nextSchedule.registration?.deadlineMs && payload.registration?.deadlineDate) {
+        if (nextSchedule.registration.deadlineMs <= nowMs && payload.registration?.confirmPostDeadlineEdit !== true) {
+            errors.registration = "Registration deadline cannot be set in the past of the current date and time.";
+        }
+    }
+
+    if (!errors.voting && nextSchedule.voting?.opensAtMs && nextSchedule.voting?.closesAtMs && payload.voting) {
+        const isActivelyVoting = lifecycle.state === LIFECYCLE_STATES.VOTING_OPEN || lifecycle.state === LIFECYCLE_STATES.VOTING_PAUSED;
+        if (nextSchedule.voting.closesAtMs <= nowMs) {
+            errors.voting = "Voting closing time cannot be set in the past.";
+        } else if (nextSchedule.voting.opensAtMs <= nowMs && !isActivelyVoting && payload.voting.confirmActiveChange !== true) {
+            errors.voting = "Voting opening time cannot be set in the past.";
+        }
+    }
+
+    if (!errors.voting && !errors.registration && nextSchedule.registration?.deadlineDate && nextSchedule.voting?.date) {
+        const [ry, rm, rd] = nextSchedule.registration.deadlineDate.split("-").map(Number);
+        const maxVoteDateMs = Date.UTC(ry, rm - 1, rd + 1);
+        const [vy, vm, vd] = nextSchedule.voting.date.split("-").map(Number);
+        const voteDateMs = Date.UTC(vy, vm - 1, vd);
+        if (voteDateMs > maxVoteDateMs) {
+            errors.voting = "Voting date cannot exceed 1 day after the registration deadline (1-day grace period).";
+        }
+    }
+
     if (Object.keys(errors).length > 0) {
         return { ok: false, errors };
     }
@@ -663,6 +703,7 @@ module.exports = {
     authorizeBallotSubmission,
     authorizeVoterLogin,
     authorizeRegistrationAction,
+    generateElectionId,
     validateScheduleUpdate,
     validateOperationalUpdate
 };

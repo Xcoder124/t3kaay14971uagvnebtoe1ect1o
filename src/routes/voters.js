@@ -275,10 +275,11 @@ export function registerVoterRoutes(app) {
       filtered = filtered.filter((v) =>
         (v.name || "").toLowerCase().includes(search) ||
         (v.lvnLast4 || "").toLowerCase().includes(search) ||
-        (v.section || "").toLowerCase().includes(search)
+        (v.section || "").toLowerCase().includes(search) ||
+        String(v.grade || "").toLowerCase().includes(search)
       );
     }
-    filtered.sort((a, b) => (parseInt(a.grade) - parseInt(b.grade)) || String(a.name || "").localeCompare(String(b.name || "")));
+    filtered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" }));
 
     const total = filtered.length;
     const totalPages = Math.ceil(total / limit) || 1;
@@ -303,6 +304,7 @@ export function registerVoterRoutes(app) {
       };
     });
 
+    c.header("Cache-Control", "no-store");
     return c.json({
       voters,
       pagination: { page: safePage, limit, total, totalPages, hasNext: safePage < totalPages, hasPrev: safePage > 1 },

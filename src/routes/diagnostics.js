@@ -113,7 +113,8 @@ export function registerDiagnosticsRoutes(app) {
   });
 
   app.get("/admin/alerts", requireAuth, requireRole("admin"), async (c) => {
-    const alerts = await memo("admin:alerts", 20_000, () => getActiveAlerts(c.env));
+    const alerts = await getActiveAlerts(c.env);
+    c.header("Cache-Control", "no-store");
     return c.json(alerts);
   });
 
@@ -125,7 +126,8 @@ export function registerDiagnosticsRoutes(app) {
   });
 
   app.get("/admin/alerts/status", requireAuth, requireRole("admin"), async (c) => {
-    const activeAlerts = await memo("admin:alerts", 20_000, () => getActiveAlerts(c.env));
+    const activeAlerts = await getActiveAlerts(c.env);
+    c.header("Cache-Control", "no-store");
     return c.json({
       totalActive: activeAlerts.length,
       hasCritical: activeAlerts.some((a) => a.level === "critical"),
