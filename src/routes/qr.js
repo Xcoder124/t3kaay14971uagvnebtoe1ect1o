@@ -1,3 +1,6 @@
+import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
+import { participation } from "../lib/participation.js";
+import { invalidate } from "../lib/cache.js";
 import crypto from "node:crypto";
 import ElectionMgmt from "../lib/election-management.js";
 import {
@@ -37,7 +40,7 @@ import {
 } from "../middleware/auth.js";
 import { getUnifiedConfig } from "./settings.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
-import { rebuildAggregates } from "./voting.js";
+
 
 const SHARD_COUNT = 64;
 const VALID_POSITIONS = ["president", "vp", "secretary", "treasurer", "auditor", "pio", "protocol"];
@@ -85,9 +88,12 @@ function buildQrService(env, keyring) {
     env,
     keyring,
     getElectionStatus: async () => {
+      const scope = await requireElectionScope(env);
       const cfg = await getUnifiedConfig(env);
+      if (cfg.electionId !== scope.electionId) throw new QrError("INVALID_ELECTION");
       const isOpen = ElectionMgmt.deriveElectionLifecycle(cfg, Date.now()).canVoteNow;
       return {
+        scope,
         isLive: isOpen,
         isMock: cfg.operational?.isMockElection === true,
         endTimeMs: cfg.schedule?.voting?.closesAtMs || null,
@@ -118,11 +124,10 @@ function buildQrService(env, keyring) {
     },
     getAllowedRepPos: getAllowedRepPositionForGrade,
     titleOf: getPositionTitle,
-    buildLedgerWrites: async ({ voterId, voterDoc, grade, selections }) => {
-      throw new Error("Assisted official ballot recording temporarily unavailable: election identity binding required.");
-      /*
+    buildLedgerWrites: async ({ voterId, voterDoc, grade, selections, scope, mock }) => {
+      if (mock || !voterDoc._updateTime || !["PENDING", "HISTORICAL"].includes(participation(voterDoc, scope.electionId))) throw new QrError("INVALID_ELECTION");
       const canonicalSelections = stableStringify(selections);
-      const shardId = `chain_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
+      const shardId = `chain_${scope.electionId}_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
       const chainDoc = await firestoreGet(env, `_meta/${shardId}`);
       const prevHash = chainDoc ? chainDoc.hash : `GENESIS_${shardId}`;
       const sequence = (chainDoc ? chainDoc.count || 0 : 0) + 1;
@@ -137,10 +142,12 @@ function buildQrService(env, keyring) {
       const auditId = crypto.randomUUID();
 
       const writes = [
+        electionScopeGuard(env, scope),
         buildSetWrite(
           env,
           `votes/${receipt}`,
           {
+            electionId: scope.electionId,
             selections,
             grade,
             submissionMode: "ASSISTED_QR_RECOVERY",
@@ -159,6 +166,7 @@ function buildQrService(env, keyring) {
           `voters/${voterId}`,
           {
             hasVoted: true,
+            votedElectionId: scope.electionId,
             votingStatus: "ASSISTED VOTED",
             integrityStatus: "ASSISTED VOTED",
             assistedVoted: true,
@@ -170,7 +178,7 @@ function buildQrService(env, keyring) {
         buildSetWrite(
           env,
           `_meta/${shardId}`,
-          { hash: currentHash, count: sequence, updatedAtMs: nowMs },
+          { electionId: scope.electionId, hash: currentHash, count: sequence, updatedAtMs: nowMs },
           { merge: false, currentDocument: chainDoc?._updateTime ? { updateTime: chainDoc._updateTime } : { exists: false } }
         ),
         buildSetWrite(
@@ -178,6 +186,7 @@ function buildQrService(env, keyring) {
           `immutable_audit/${auditId}`,
           {
             event: "ASSISTED_VOTE_QR_RECOVERY",
+            electionId: scope.electionId,
             grade,
             votingStatus: "ASSISTED VOTED",
             receiptMask: masked.mask,
@@ -190,21 +199,23 @@ function buildQrService(env, keyring) {
         )
       ];
 
-      return { writes, led: { receipt, hash: currentHash, shardId, masked } }; */
+      return { writes, led: { receipt, hash: currentHash, shardId, masked } };
     },
     sealReceipt: (obj) => sealJson(env, obj),
-    afterCommit: async ({ voterId }) => {
+    afterCommit: async ({ voterId, scope }) => {
       const liveStatus = {
+        electionId: scope.electionId,
         hasVoted: true,
         isMissed: false,
         integrityStatus: "ASSISTED VOTED",
         votingStatus: "ASSISTED VOTED",
         updatedAt: coarseMillis()
       };
+      invalidate("dashboard:");
+      invalidate("pubrec:");
       await Promise.all([
         rtdbSet(env, `voterStatus/${voterId}`, liveStatus).catch(() => {}),
-        rtdbRemove(env, `activeSessions/${voterId}`).catch(() => {}),
-        rebuildAggregates(env).catch(() => {})
+        rtdbRemove(env, `activeSessions/${voterId}`).catch(() => {})
       ]);
     }
   });
@@ -263,9 +274,10 @@ export function registerQrRoutes(app) {
         getUnifiedConfig(c.env)
       ]);
       if (!voter) return c.json({ success: false, error: "Voter record not found." }, 409);
-      if (voter.hasVoted === true) return c.json({ success: false, error: "A ballot is already recorded for this voter." }, 409);
+      const scope = await requireElectionScope(c.env);
+      if (cfg.electionId !== scope.electionId || !["PENDING", "HISTORICAL"].includes(participation(voter, scope.electionId))) return c.json({ success: false, error: "A ballot is already recorded for this voter." }, 409);
       const isMock = cfg.operational?.isMockElection === true;
-      if (cfg.operational?.isLive !== true && !isMock) {
+      if (isMock || !ElectionMgmt.deriveElectionLifecycle(cfg, Date.now()).canVoteNow) {
         return c.json({ success: false, error: "The election is not open." }, 409);
       }
       const keyring = getQrKeyring(c.env);

@@ -1,3 +1,4 @@
+import { cleanupExpiredReceipts } from "./lib/receipt-cleanup.js";
 import { withOAuthContext } from "./lib/firebase.js";
 import { withReadTelemetry, logReadTelemetry } from "./lib/read-telemetry.js";
 import { Hono } from "hono";
@@ -137,6 +138,10 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
     console.error("[CRON] QR keyring tick error:", e?.message);
   }
 
+  // Receipt expiry is independent of election state.
+  const receiptCleanup = await cleanupExpiredReceipts(env, now);
+  console.log(JSON.stringify({ event: "receipt_cleanup", ...receiptCleanup }));
+
   // Keep independent QR maintenance, but do not assume an unknown election is idle.
   if (configError) throw configError;
 
@@ -144,7 +149,7 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
 
   const writes = [];
 
-  // receipt_recovery (R2 lifecycle) and used_nonces (removed) no longer need sweeping.
+  // R2 recovery mirrors use bucket lifecycle; Firestore recovery is swept above.
   const expired = await firestoreRunQuery(env, "revoked_jtis", {
     where: [{ field: "expiresAtMs", op: "LESS_THAN", value: now }],
     limit: 100

@@ -1,3 +1,5 @@
+import { electionScopeGuard } from "./election-scope.js";
+import { participation } from "./participation.js";
 import crypto from "node:crypto";
 import { getRecovery, putRecovery } from "./recovery-store.js";
 import {
@@ -902,6 +904,9 @@ export class QrRecoveryService {
   }
 
   async issueCredential({ voterId, devicePubB64u, isMock }) {
+    const st = await this.d.getElectionStatus();
+    const scope = st.scope;
+    if (isMock || st.isMock || !st.isLive) throw new QrError("INVALID_ELECTION");
     const raw = b64uStrict(devicePubB64u);
     if (!(await validateRawP256(raw))) throw new QrError("INVALID_CREDENTIAL", { message: "Device key is invalid." });
     const settings = await this.d.keyring.getSettings();
@@ -914,7 +919,7 @@ export class QrRecoveryService {
     const existing = await firestoreGet(this.env, `qr_cred_by_voter/${voterId}`);
     if (existing?.cid) {
       const c = await firestoreGet(this.env, `qr_credentials/${existing.cid}`);
-      if (c && c.status === "ISSUED" && c.devh === hex(devh) && c.kid === meta.kid && c.expMs > now + 60000 && !!c.isMock === !!isMock) {
+      if (c && c.status === "ISSUED" && c.electionId === scope.electionId && c.qrEpoch === settings.electionId && c.devh === hex(devh) && c.kid === meta.kid && c.expMs > now + 60000 && !!c.isMock === !!isMock) {
         return this._credResponse(c, meta, settings);
       }
     }
@@ -934,6 +939,8 @@ export class QrRecoveryService {
 
     const sig = await this.d.keyring.sign(meta.kid, Buffer.concat([CRED_DOMAIN, cred]));
     const rec = {
+      electionId: scope.electionId,
+      qrEpoch: settings.electionId,
       cid: hex(cid),
       kid: meta.kid,
       devPub: b64u(raw),
@@ -946,7 +953,7 @@ export class QrRecoveryService {
       voterId
     };
 
-    const writes = [];
+    const writes = [electionScopeGuard(this.env, scope)];
     if (existing?.cid) {
       const old = await firestoreGet(this.env, `qr_credentials/${existing.cid}`);
       if (old && old.status === "ISSUED") {
@@ -1047,7 +1054,7 @@ export class QrRecoveryService {
     checks.timing = "ok";
 
     const st = await this.d.getElectionStatus();
-    if (F.eid !== hex(eidFor(settings.electionId)) || !!(F.flags & 1) !== !!st.isMock) {
+    if (st.isMock || F.eid !== hex(eidFor(settings.electionId)) || !!(F.flags & 1) !== !!st.isMock) {
       checks.election = "bad";
       return fail("INVALID_ELECTION", { reference: ref });
     }
@@ -1059,7 +1066,7 @@ export class QrRecoveryService {
     checks.election = "ok";
 
     const credRec = await firestoreGet(this.env, `qr_credentials/${F.cid}`);
-    if (!credRec) {
+    if (!credRec || credRec.electionId !== st.scope.electionId || credRec.qrEpoch !== settings.electionId) {
       checks.integrity = "bad";
       return fail("INVALID_CREDENTIAL", { reference: ref });
     }
@@ -1146,13 +1153,13 @@ export class QrRecoveryService {
       return fail("INVALID_CREDENTIAL", { reference: ref });
     }
     checks.duplicate = "ok";
-    return { ok: true, checks, ctx: { P, F, entries, credRec, ref, settings, isMock: !!(F.flags & 1) } };
+    return { ok: true, checks, ctx: { P, F, entries, credRec, ref, settings, meta, scope: st.scope, isMock: !!(F.flags & 1) } };
   }
 
   async reconcile(ctx) {
     const voter = await firestoreGet(this.env, `voters/${ctx.credRec.voterId}`);
     if (!voter) return { decision: "REJECT", code: "INVALID_CREDENTIAL" };
-    if (voter.hasVoted === true) return { decision: "REJECT", code: "DUPLICATE_TRANSACTION" };
+    if (!["PENDING", "HISTORICAL"].includes(participation(voter, ctx.scope.electionId))) return { decision: "REJECT", code: "DUPLICATE_TRANSACTION" };
     const { candidateMap, candidateHashMap } = await this.d.getCandidates();
     const r = resolveBallot(ctx.entries, {
       candidateMap,
@@ -1226,6 +1233,7 @@ export class QrRecoveryService {
         this.env,
         `qr_recoveries/${F.txIdHex}`,
         {
+          electionId: ctx.scope.electionId,
           txId: F.txIdHex,
           outcome: "review",
           kid: F.kid,
@@ -1266,25 +1274,38 @@ export class QrRecoveryService {
         checks: v.checks
       };
     }
-    if (!credDoc || credDoc.status !== "ISSUED") return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
+    if (!credDoc || !credDoc._updateTime || credDoc.electionId !== ctx.scope.electionId || credDoc.qrEpoch !== ctx.settings.electionId || credDoc.status !== "ISSUED") return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
     if (!voterDoc) return errorBody("INVALID_CREDENTIAL", { reference: ctx.ref, checks: v.checks });
-    if (voterDoc.hasVoted === true) return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
+    if (!["PENDING", "HISTORICAL"].includes(participation(voterDoc, ctx.scope.electionId))) return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
 
+    if (this.d.enableOfficialRecovery !== true) return errorBody("SERVER_UNAVAILABLE", { reference: ctx.ref });
+    if (!ctx.meta?._updateTime || !ctx.settings?._updateTime || !/^[0-9a-f]{8}$/.test(F.kid || "")) return errorBody("SERVER_UNAVAILABLE", { reference: ctx.ref });
     try {
       const { writes, led } = await this.d.buildLedgerWrites({
         voterId,
         voterDoc,
         grade: rc.grade,
         selections: rc.selections,
-        mock: ctx.isMock
+        mock: ctx.isMock,
+        scope: ctx.scope
       });
 
+      for (const [path, version] of [[`qr_keys/${F.kid}`, ctx.meta._updateTime], ["settings/qrSecurity", ctx.settings._updateTime]]) {
+        writes.push({ verify: buildSetWrite(this.env, path, {}).update.name, currentDocument: { updateTime: version } });
+      }
+      const recovery = {
+        electionId: ctx.scope.electionId,
+        ballotKey: "assisted:" + F.txIdHex,
+        sealed: this.d.sealReceipt({ receipt: led.receipt, hash: led.hash, shardId: led.shardId, voterId, electionId: ctx.scope.electionId, txId: F.txIdHex }),
+        expiresAtMs: this.now() + ctx.settings.assistedReceiptTtlMinutes * 60000
+      };
+      writes.push(buildSetWrite(this.env, `receipt_recovery/${voterId}`, recovery, { merge: false }));
       writes.push(
         buildSetWrite(
           this.env,
           `qr_credentials/${F.cid}`,
-          { cid: F.cid, kid: F.kid, status: "REDEEMED", redeemedAtMs: processedAtMs },
-          { merge: false, currentDocument: { updateTime: credDoc._updateTime } }
+          { status: "REDEEMED", redeemedAtMs: processedAtMs },
+          { merge: true, currentDocument: { updateTime: credDoc._updateTime } }
         )
       );
       writes.push(buildDeleteWrite(this.env, `qr_cred_by_voter/${voterId}`));
@@ -1293,6 +1314,7 @@ export class QrRecoveryService {
           this.env,
           `qr_recoveries/${F.txIdHex}`,
           {
+            electionId: ctx.scope.electionId,
             txId: F.txIdHex,
             outcome: "confirmed",
             kid: F.kid,
@@ -1304,16 +1326,13 @@ export class QrRecoveryService {
         )
       );
       await firestoreCommit(this.env, writes);
-      // Receipt recovery lives in R2 (written only after the atomic commit succeeded).
-      await putRecovery(this.env, voterId, {
-        ballotKey: "assisted:" + F.txIdHex,
-        sealed: this.d.sealReceipt({ receipt: led.receipt, hash: led.hash, shardId: led.shardId }),
-        expiresAtMs: this.now() + ctx.settings.assistedReceiptTtlMinutes * 60000
-      });
+      // Firestore recovery is committed atomically; R2 is an optional mirror.
+      let mirrored = false;
+      try { mirrored = await putRecovery(this.env, voterId, recovery); } catch {}
 
       if (this.d.afterCommit) {
         try {
-          await this.d.afterCommit({ voterId, grade: rc.grade, selections: rc.selections });
+          await this.d.afterCommit({ voterId, scope: ctx.scope, grade: rc.grade, selections: rc.selections });
         } catch {}
       }
 
@@ -1325,6 +1344,8 @@ export class QrRecoveryService {
         reference: ctx.ref,
         title: "Ballot recorded",
         message: "The election server verified and recorded this ballot. The voter will be notified automatically.",
+        receiptRecovery: "DURABLE",
+        receiptMirror: mirrored ? "AVAILABLE" : "UNAVAILABLE",
         receiptMask: led.masked && led.masked.mask,
         checks: v.checks
       };
@@ -1341,7 +1362,7 @@ export class QrRecoveryService {
   async txStatus(txIdHex) {
     if (!/^[0-9a-f]{32}$/.test(txIdHex || "")) return { found: false };
     const d = await firestoreGet(this.env, `qr_recoveries/${txIdHex}`);
-    if (!d) return { found: false };
+    if (!d || d.electionId !== (await this.d.getElectionStatus()).scope.electionId) return { found: false };
     return {
       found: true,
       outcome: d.outcome,
@@ -1356,10 +1377,10 @@ export class QrRecoveryService {
     if (!t.found) return { status: "NONE" };
     if (t.outcome === "review") return { status: "REVIEW" };
     if (t.outcome !== "confirmed") return { status: "REJECTED" };
-    const r = await getRecovery(this.env, voterId);
-    if (!r || r.ballotKey !== "assisted:" + txIdHex) return { status: "CONFIRMED" };
+    const r = await firestoreGet(this.env, `receipt_recovery/${voterId}`);
+    if (!r || r.electionId !== (await this.d.getElectionStatus()).scope.electionId || r.expiresAtMs <= this.now() || r.ballotKey !== "assisted:" + txIdHex) return { status: "CONFIRMED" };
     const saved = openSealed(r.sealed);
-    return saved
+    return saved && saved.voterId === voterId && saved.electionId === r.electionId && saved.txId === txIdHex
       ? { status: "CONFIRMED", receipt: saved.receipt, hash: saved.hash, votingStatus: "ASSISTED VOTED" }
       : { status: "CONFIRMED" };
   }
