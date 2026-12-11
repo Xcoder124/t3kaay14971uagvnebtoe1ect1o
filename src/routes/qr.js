@@ -1,3 +1,4 @@
+import { ballotAggregateWrite } from "../lib/aggregate-sync.js";
 import { publishVoterProjection } from "../lib/versioned-projection.js";
 import { candidatePointerGuard } from "../lib/candidate-snapshot.js";
 import { mutateQueue, readQueueStatus } from "../lib/election-queue.js";
@@ -147,6 +148,7 @@ function buildQrService(env, keyring) {
       const writes = [
         ...ballotControlGuards(env, scope, control),
         candidatePointerGuard(env, snapshot),
+        ballotAggregateWrite(env, {grade,selections}, 1),
         buildSetWrite(
           env,
           `votes/${receipt}`,
@@ -216,6 +218,7 @@ function buildQrService(env, keyring) {
         votingStatus: "ASSISTED VOTED",
         updatedAt: coarseMillis()
       };
+      invalidate("dashboard:");
       invalidate("pubrec:");
       await Promise.all([
         publishVoterProjection(env, voterId, commitTime, liveStatus).catch(() => {}),

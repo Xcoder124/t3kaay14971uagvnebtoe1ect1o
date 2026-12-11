@@ -32,6 +32,7 @@ export async function publishBoundCandidateSnapshot(env,payload,lastUpdated,scop
   const writes=[electionScopeGuard(env,scope),existing?{verify:firestoreDocName(env,path),currentDocument:{updateTime:existing._updateTime}}:buildSetWrite(env,path,snapshot,{merge:false,currentDocument:{exists:false}})];
   if(pointer&&!pointer._updateTime)throw new Error('Candidate pointer version unavailable');
   writes.push(buildSetWrite(env,'app_config/candidates_static',snapshot,{merge:false,currentDocument:pointer?{updateTime:pointer._updateTime}:{exists:false}}));
+  writes.push(buildSetWrite(env,'aggregates/dashboard',{aggregateCatalog:{electionId:scope.electionId,payload}}, {currentDocument:{exists:true}}));
   await firestoreCommit(env,buildAdministrativeCommit(env,scope,control,writes.slice(1)));
   return snapshot;
 }

@@ -1,3 +1,4 @@
+import { ballotAggregateWrite } from "../lib/aggregate-sync.js";
 import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { scopedLoginVoter } from "../lib/election-baseline.js";
 import { publishVoterProjection, rosterIdentity, rosterMatches, rosterCacheKey } from "../lib/versioned-projection.js";
@@ -660,6 +661,7 @@ export function registerVoterRoutes(app) {
       const revocationHash = crypto.createHash("sha256").update(`REVOKE:${targetReceipt}:${prevHash}`).digest("hex");
 
       writes.push(
+        ballotAggregateWrite(c.env, voteData, -1),
         buildSetWrite(c.env, `votes/${revokeId}`, {
           electionId: scope.electionId,
           type: "REVOCATION",

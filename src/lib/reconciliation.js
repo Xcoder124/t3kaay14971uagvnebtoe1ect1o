@@ -1,3 +1,4 @@
+import { projectAggregate } from "./aggregate-sync.js";
 import {applyLegacyArchive,LEGACY_MANIFEST_PATH} from './legacy-test-archive.js';
 import {readElectionControl} from "./election-control.js";
 import {chainSlotsFromSnapshot} from "./chain-guards.js";
@@ -48,7 +49,7 @@ export function reconcileSnapshot(input) {
   const {records,archivedLegacyBallots}=applyLegacyArchive(input);
   const chain=verifyChainCompleteness({electionId,records,heads,snapshotComplete});
   const tally=reconstructTally({electionId,records,candidateSnapshot});
-  const comparison=compareTally(tally,aggregate);
+  const comparison=compareTally(tally,projectAggregate(aggregate,candidateSnapshot));
   let votedVoters=0,historicalVoters=0,unclassifiedVoters=0;
   const grades=Object.create(null);
   for(const voter of voters) {

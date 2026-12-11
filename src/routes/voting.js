@@ -1,3 +1,4 @@
+import { ballotAggregateWrite, projectAggregate } from "../lib/aggregate-sync.js";
 import { publishVoterProjection } from "../lib/versioned-projection.js";
 import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { sessionMatchesElection } from "../lib/election-baseline.js";
@@ -324,6 +325,7 @@ export function registerVotingRoutes(app) {
       try {
         committed = await firestoreCommit(c.env, [
           recoveryWrite(c.env, scope.electionId, hashedLVN, recovery),
+          ballotAggregateWrite(c.env, {grade, selections: validatedSelections}, 1),
           ...ballotControlGuards(c.env, scope, control),
           candidatePointerGuard(c.env, candidateSnapshot),
           buildSetWrite(
@@ -366,6 +368,7 @@ export function registerVotingRoutes(app) {
     if (unifiedConfig.operational.isQueue === true) {
       postTasks.push(mutateQueue(c.env,{electionId:scope.electionId,grade,uid:hashedLVN,action:"release"}).catch(()=>{}));
     }
+    invalidate("dashboard:");
     invalidate("pubrec:");
     c.executionCtx.waitUntil(Promise.all(postTasks));
 
@@ -379,7 +382,8 @@ export function registerVotingRoutes(app) {
     const scope = await requireElectionScope(c.env);
     const isLive = scope.isLive === true && scope.isPaused !== true;
     const aggregate = await memo(`dashboard:admin:${c.env.FIREBASE_PROJECT_ID}:${scope.electionId}:${scope._updateTime}`, 20_000, async () => {
-      const saved = await firestoreGet(c.env, "aggregates/dashboard");
+      const raw = await firestoreGet(c.env, "aggregates/dashboard");
+      const saved = projectAggregate(raw, raw?.aggregateCatalog);
       if (!isLive) return saved;
       const conditions = [["votedElectionId", "==", scope.electionId], ["hasVoted", "==", true]];
       const [total, voted, grades] = await Promise.all([
