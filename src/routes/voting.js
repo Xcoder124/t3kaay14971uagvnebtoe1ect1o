@@ -1,3 +1,4 @@
+import { requireElectionScope, electionScopeGuard, classifyBallots } from "../lib/election-scope.js";
 import crypto from "node:crypto";
 import {
   buildDeleteWrite,
@@ -198,6 +199,7 @@ export function verifyVotesArray(votes) {
 }
 
 export async function rebuildAggregates(env) {
+  const scope = await requireElectionScope(env);
   const [voters, votes, staticDoc, liveStatus] = await Promise.all([
     firestoreList(env, "voters"),
     firestoreList(env, "votes"),
@@ -231,10 +233,8 @@ export async function rebuildAggregates(env) {
     });
   }
 
-  const cfg = await getUnifiedConfig(env).catch(() => null);
-  const curEid = cfg?.electionId || null;
-  const hasScopedVotes = curEid && votes.some((v) => v.electionId === curEid);
-  const scopedVotes = hasScopedVotes ? votes.filter((v) => v.electionId === curEid) : votes;
+  const { current: scopedVotes, unclassified } = classifyBallots(votes, scope.electionId);
+  if (unclassified.length) throw new Error("UNCLASSIFIED_BALLOTS: reconciliation required before rebuilding results");
 
   const revokedReceipts = new Set();
   for (const v of scopedVotes) {
@@ -265,7 +265,7 @@ export async function rebuildAggregates(env) {
     leaderboard[pos].sort((a, b) => (b.votes || 0) - (a.votes || 0));
   }
 
-  const payload = { stats, leaderboard, updatedAtMs: Date.now() };
+  const payload = { electionId: scope.electionId, stats, leaderboard, updatedAtMs: Date.now() };
   await Promise.all([
     firestoreSet(env, "aggregates/dashboard", payload),
     r2PutJson(env, "public/results_public.json", payload)
@@ -293,7 +293,10 @@ export function registerVotingRoutes(app) {
     const rl = await checkRateLimitKV(c.env, `vote:${u.uid || getClientIp(c)}`, 10, 60);
     if (rl.limited) return c.json({ error: "Too many vote submission attempts. Please wait a moment." }, 429);
 
+    const scope = await requireElectionScope(c.env).catch(() => null);
+    if (!scope) return c.json({ error: "Election identity unavailable.", code: "ELECTION_ID_UNAVAILABLE" }, 503);
     const unifiedConfig = await getUnifiedConfig(c.env);
+    if (unifiedConfig.electionId !== scope.electionId) return c.json({ error: "Election configuration changed. Retry." }, 409);
     if (u?.isMockElection === true || unifiedConfig.operational.isMockElection === true) {
       return c.json({ error: "Live voting disabled during mock election." }, 403);
     }
@@ -358,7 +361,7 @@ export function registerVotingRoutes(app) {
       }
     }
 
-    const shardId = `chain_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
+    const shardId = `chain_${scope.electionId}_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
     const chainDoc = await firestoreGet(c.env, `_meta/${shardId}`);
     const prevHash = chainDoc?.hash || `GENESIS_${shardId}`;
     const sequence = Number(chainDoc?.count || 0) + 1;
@@ -368,6 +371,7 @@ export function registerVotingRoutes(app) {
 
     try {
       await firestoreCommit(c.env, [
+        electionScopeGuard(c.env, scope),
         buildSetWrite(
           c.env,
           `voters/${hashedLVN}`,
@@ -377,13 +381,13 @@ export function registerVotingRoutes(app) {
         buildSetWrite(
           c.env,
           `votes/${receipt}`,
-          { selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
+          { electionId: scope.electionId, selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
           { merge: false, currentDocument: { exists: false } }
         ),
         buildSetWrite(
           c.env,
           `_meta/${shardId}`,
-          { hash: currentHash, count: sequence, updatedAtMs: nowMs },
+          { electionId: scope.electionId, hash: currentHash, count: sequence, updatedAtMs: nowMs },
           { merge: true, currentDocument: chainDoc?._updateTime ? { updateTime: chainDoc._updateTime } : { exists: false } }
         )
       ]);
@@ -453,6 +457,8 @@ export function registerVotingRoutes(app) {
 
     return c.json({
       isLive: isOpenNow,
+      electionId: unified.electionId,
+      scopeVerified: dashboard.electionId === unified.electionId,
       stats: dashboard.stats || {},
       leaderboard: dashboard.leaderboard || {},
       lastUpdated: dashboard.updatedAtMs ? new Date(dashboard.updatedAtMs).toISOString() : new Date().toISOString()
@@ -548,20 +554,19 @@ export function registerVotingRoutes(app) {
   });
 
   app.get("/admin/verify-chain", requireAuth, requireRole("admin"), async (c) => {
-    const votes = await firestoreList(c.env, "votes");
-    return c.json(verifyVotesArray(votes));
+    const scope = await requireElectionScope(c.env);
+    const { current, historical, unclassified } = classifyBallots(await firestoreList(c.env, "votes"), scope.electionId);
+    return c.json({ ...verifyVotesArray(current), electionId: scope.electionId, historicalCount: historical.length, unclassifiedCount: unclassified.length, scopeComplete: unclassified.length === 0 });
   });
 
   app.post("/admin/integrity-check", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const [allVotes, votedVoters, aggDoc, unified] = await Promise.all([
+    const [allVotes, votedVoters, aggDoc, scope] = await Promise.all([
       firestoreList(c.env, "votes"),
       firestoreCount(c.env, "voters", [["hasVoted", "==", true]]),
       firestoreGet(c.env, "aggregates/dashboard"),
-      getUnifiedConfig(c.env).catch(() => null)
+      requireElectionScope(c.env)
     ]);
-    const curEid = unified?.electionId || null;
-    const hasScoped = curEid && allVotes.some((v) => v.electionId === curEid);
-    const votes = hasScoped ? allVotes.filter((v) => v.electionId === curEid) : allVotes;
+    const { current: votes, historical, unclassified } = classifyBallots(allVotes, scope.electionId);
 
     const chainInfo = verifyVotesArray(votes);
     const revokedReceipts = new Set();
@@ -575,14 +580,12 @@ export function registerVotingRoutes(app) {
     const activeBallots = votes.filter((v) => v.type !== "REVOCATION" && !revokedReceipts.has(v.receipt)).length;
     let aggregateVoted = Number(aggDoc?.stats?.voted ?? 0);
 
-    // If ballots and voter flags match but dashboard aggregate was stale, sync aggregate immediately
-    if (chainInfo.valid && activeBallots === votedVoters && aggregateVoted !== activeBallots) {
-      const rebuilt = await rebuildAggregates(c.env).catch(() => null);
-      if (rebuilt?.stats?.voted != null) aggregateVoted = Number(rebuilt.stats.voted);
-    }
-    const countsMatch = activeBallots === votedVoters && activeBallots === aggregateVoted;
+    const countsMatch = unclassified.length === 0 && aggDoc?.electionId === scope.electionId && activeBallots === votedVoters && activeBallots === aggregateVoted;
 
     await firestoreSet(c.env, "_meta/last_integrity", {
+      electionId: scope.electionId,
+      unclassifiedCount: unclassified.length,
+      historicalCount: historical.length,
       chainValid: chainInfo.valid === true,
       countsMatch,
       checkedAtMs: Date.now(),
@@ -612,6 +615,10 @@ export function registerVotingRoutes(app) {
     return c.json({
       success: true,
       checkedAt: new Date().toISOString(),
+      electionId: scope.electionId,
+      scopeComplete: unclassified.length === 0,
+      unclassifiedCount: unclassified.length,
+      historicalCount: historical.length,
       chain: chainInfo,
       reconciliation: { activeBallots, votedVoters, aggregateVoted, revocations, countsMatch }
     });
@@ -619,7 +626,6 @@ export function registerVotingRoutes(app) {
 
   app.post("/admin/retally", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     const dashboard = await rebuildAggregates(c.env);
-    await clearResolvedAlerts(c.env, ["vote_integrity", "aggregate_mismatch"]);
     invalidate("last_integrity");
     invalidate("admin:alerts");
     await logAdminAction(c, "RETALLY_VOTES", { totalVoted: dashboard.stats.voted });
@@ -629,6 +635,7 @@ export function registerVotingRoutes(app) {
   app.post("/admin/publish/results", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     const [dashboard, unified] = await Promise.all([rebuildAggregates(c.env), getUnifiedConfig(c.env)]);
     const payload = {
+      electionId: dashboard.electionId,
       isLive: unified.operational.isLive === true,
       stats: dashboard.stats,
       leaderboard: dashboard.leaderboard,

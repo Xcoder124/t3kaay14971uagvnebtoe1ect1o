@@ -1,3 +1,4 @@
+import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
 import crypto from "node:crypto";
 import { getCacheMeta, invalidate, memo, setCacheValue } from "../lib/cache.js";
 import { setCookie } from "hono/cookie";
@@ -602,6 +603,8 @@ export function registerVoterRoutes(app) {
         firestoreGet(c.env, `votes/${revokeId}`)
       ]);
       if (!voteData || voteData.type === "REVOCATION") return c.json({ error: "No active ballot found for that receipt." }, 404);
+      const scope = await requireElectionScope(c.env).catch(() => null);
+      if (!scope || voteData.electionId !== scope.electionId) return c.json({ error: "Ballot election identity is unverified or historical." }, 409);
       if (existingRevoke) return c.json({ error: "That ballot was already revoked." }, 409);
 
       const shardId = voteData.shardId || `chain_shard_${String(parseInt(docId.slice(0, 4), 16) % SHARD_COUNT).padStart(2, "0")}`;
@@ -611,7 +614,9 @@ export function registerVoterRoutes(app) {
       const revocationHash = crypto.createHash("sha256").update(`REVOKE:${targetReceipt}:${prevHash}`).digest("hex");
 
       writes.push(
+        electionScopeGuard(c.env, scope),
         buildSetWrite(c.env, `votes/${revokeId}`, {
+          electionId: scope.electionId,
           type: "REVOCATION",
           targetReceipt,
           shardId,
@@ -620,7 +625,7 @@ export function registerVoterRoutes(app) {
           sequence,
           createdAtMs: Date.now()
         }, { merge: false, currentDocument: { exists: false } }),
-        buildSetWrite(c.env, `_meta/${shardId}`, { hash: revocationHash, count: sequence, updatedAtMs: Date.now() })
+        buildSetWrite(c.env, `_meta/${shardId}`, { electionId: scope.electionId, hash: revocationHash, count: sequence, updatedAtMs: Date.now() }, { currentDocument: chainDoc?._updateTime ? { updateTime: chainDoc._updateTime } : { exists: false } })
       );
       revoked = true;
     }
