@@ -28,8 +28,8 @@ async function loadUnifiedConfig(env, scope) {
   return ElectionMgmt.migrateLegacyConfig({ electionStatusDoc:doc, configDoc:{}, rtdbStatus:flags });
 }
 
-export async function repairLifecycleProjection(env) {
-  const scope = await requireElectionScope(env);
+export async function repairLifecycleProjection(env, scope = null) {
+  scope ??= await requireElectionScope(env);
   const cfg = await getUnifiedConfig(env,{scope});
   return publishLifecycleProjection(env,scope,cfg,ElectionMgmt.deriveElectionLifecycle(cfg,Date.now()));
 }

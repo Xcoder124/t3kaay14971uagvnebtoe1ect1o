@@ -75,7 +75,7 @@ export async function readVerifiedElectionRecovery(env, { electionId, voterId, b
 }
 // Optional mirror only. Never used to authorize a recovery; stale mirrors cannot override Firestore.
 export async function putRecovery(env, electionId, voterId, record) {
-  if (!env.BACKUP_BUCKET || record?.schemaVersion !== 2 || record.electionId !== electionId) return false;
+  if (env.ENABLE_RECEIPT_R2_MIRROR !== "true" || !env.BACKUP_BUCKET || record?.schemaVersion !== 2 || record.electionId !== electionId) return false;
   const key = recoveryMirrorKey(electionId, voterId);
   try { await env.BACKUP_BUCKET.put(key, JSON.stringify(record), { httpMetadata: { contentType: 'application/json' } }); return true; }
   catch { return false; }

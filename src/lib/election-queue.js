@@ -71,7 +71,16 @@ export function evolveQueue(current, { electionId, grade, uid, action, expiresAt
 }
 
 export async function mutateQueue(env, options) {
-  return rtdbTransaction(env, queuePath(options.electionId, options.grade), current => evolveQueue(current, options));
+  return rtdbTransaction(env, queuePath(options.electionId, options.grade), current => {
+    if (current == null && options.action !== "join") return current;
+    const next = evolveQueue(current, options);
+    if (current && next.activeCount === current.activeCount && next.maxActive === current.maxActive &&
+        next.lastPosition === current.lastPosition &&
+        Object.keys(next.users).every(uid => next.users[uid].status === current.users?.[uid]?.status)) {
+      return current;
+    }
+    return next;
+  });
 }
 
 export function queueStatus(state, { electionId, grade, uid, now = Date.now() }) {

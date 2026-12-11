@@ -29,3 +29,15 @@ export function rosterMatches(roster, identity) {
 export function rosterCacheKey(env, identity) {
   return `voters:roster:${JSON.stringify([env.FIREBASE_PROJECT_ID, identity.electionId,identity.scopeVersion,identity.controlVersion,identity.revision])}`;
 }
+
+export function mergeVoterProjection(current, incoming) {
+  if (!validElectionId(incoming?.electionId)) throw new Error('INVALID_PROJECTION');
+  const sourceUpdateTime = versionKey(incoming.sourceUpdateTime);
+  if (current?.sourceUpdateTime && versionKey(current.sourceUpdateTime) >= sourceUpdateTime) return current;
+  return { ...incoming, sourceUpdateTime };
+}
+export async function publishVoterProjection(env, voterId, sourceUpdateTime, status) {
+  if (!/^[a-f0-9]{64}$/.test(voterId)) throw new Error('INVALID_VOTER_ID');
+  return rtdbTransaction(env, `voterStatus/${voterId}`, current =>
+    mergeVoterProjection(current, { ...status, sourceUpdateTime }));
+}

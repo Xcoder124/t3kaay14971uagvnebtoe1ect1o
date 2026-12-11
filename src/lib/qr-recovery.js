@@ -1,3 +1,5 @@
+import { ballotControlGuards } from "./election-control.js";
+import { candidatePointerGuard, isBoundCandidateSnapshot } from "./candidate-snapshot.js";
 import { electionScopeGuard } from "./election-scope.js";
 import { participation } from "./participation.js";
 import { timingSafeEqualString } from "./crypto.js";
@@ -9,6 +11,7 @@ import {
   firestoreAdd,
   firestoreCommit,
   firestoreGet,
+  firestoreDocName,
   firestoreList,
   firestoreSet
 } from "./firebase.js";
@@ -116,6 +119,18 @@ export const ERRORS = {
     message: "This account is not permitted to process recovery packages.",
     retryable: false,
     action: "Sign in with an account assigned to the QR Ballot Recovery Scanner or contact a Super Admin."
+  },
+  CREDENTIAL_CHANGED: {
+    title: "Recovery authorization changed",
+    message: "The election or voter session changed during this request.",
+    retryable: true,
+    action: "Refresh the voter session and try again."
+  },
+  CANDIDATE_VERSION_CHANGED: {
+    title: "Ballot choices changed",
+    message: "This recovery package was created for a different candidate list.",
+    retryable: false,
+    action: "Reload the ballot and review your choices before submitting."
   },
   INVALID_CREDENTIAL: {
     title: "Invalid recovery authorization",
@@ -895,6 +910,20 @@ export function resolveBallot(entries, { candidateMap, candidateHashMap, allowed
   return { selections, issues, anomalies };
 }
 
+function credentialPointerPath(electionId, voterId) {
+  return `qr_cred_by_election/${electionId}/voters/${voterId}`;
+}
+
+function versionGuard(env, path, doc) {
+  if (!doc?._updateTime) throw new QrError("STORAGE_FAILURE");
+  return { verify: firestoreDocName(env, path), currentDocument: { updateTime: doc._updateTime } };
+}
+
+function isWriteConflict(error) {
+  return /FAILED_PRECONDITION|ALREADY_EXISTS|ABORTED/i.test(String(error?.status)) ||
+    /FAILED_PRECONDITION|ALREADY_EXISTS/i.test(String(error?.message));
+}
+
 export class QrRecoveryService {
   constructor(deps) {
     this.d = deps;
@@ -904,10 +933,14 @@ export class QrRecoveryService {
     return this.d.env;
   }
 
-  async issueCredential({ voterId, devicePubB64u, isMock }) {
-    const st = await this.d.getElectionStatus();
-    const scope = st.scope;
-    if (isMock || st.isMock || !st.isLive) throw new QrError("INVALID_ELECTION");
+  async issueCredential({ voterId, voter, scope, control, candidateVersion, devicePubB64u, queueBypass }) {
+    if (!voter?._updateTime || !["PENDING", "HISTORICAL"].includes(participation(voter, scope.electionId))) {
+      throw new QrError("INVALID_CREDENTIAL");
+    }
+    const snapshot = await firestoreGet(this.env, "app_config/candidates_static");
+    if (!isBoundCandidateSnapshot(snapshot, scope.electionId) || !snapshot._updateTime || snapshot.candidateVersion !== candidateVersion) {
+      throw new QrError("CANDIDATE_VERSION_CHANGED");
+    }
     const raw = b64uStrict(devicePubB64u);
     if (!(await validateRawP256(raw))) throw new QrError("INVALID_CREDENTIAL", { message: "Device key is invalid." });
     const settings = await this.d.keyring.getSettings();
@@ -917,12 +950,17 @@ export class QrRecoveryService {
     const now = this.now();
     const devh = crypto.createHash("sha256").update(raw).digest().subarray(0, 16);
 
-    const existing = await firestoreGet(this.env, `qr_cred_by_voter/${voterId}`);
-    if (existing?.cid) {
-      const c = await firestoreGet(this.env, `qr_credentials/${existing.cid}`);
-      if (c && c.status === "ISSUED" && c.electionId === scope.electionId && c.qrEpoch === settings.electionId && c.devh === hex(devh) && c.kid === meta.kid && c.expMs > now + 60000 && !!c.isMock === !!isMock) {
-        return this._credResponse(c, meta, settings);
-      }
+    const pointerPath = credentialPointerPath(scope.electionId, voterId);
+    const existing = await firestoreGet(this.env, pointerPath);
+    const old = existing?.cid ? await firestoreGet(this.env, `qr_credentials/${existing.cid}`) : null;
+    if (existing && (!existing._updateTime || existing.electionId !== scope.electionId || existing.voterId !== voterId ||
+        !old?._updateTime || old.voterId !== voterId || old.electionId !== scope.electionId)) {
+      throw new QrError("STORAGE_FAILURE");
+    }
+    if (old?.status === "ISSUED" && old.candidateVersion === candidateVersion && old.qrEpoch === settings.electionId &&
+        old.devh === hex(devh) && old.kid === meta.kid && old.grade === String(voter.grade) &&
+        old.queueBypass === queueBypass && old.expMs > now + 60000) {
+      return this._credResponse(old, meta, settings);
     }
 
     const cid = crypto.randomBytes(16);
@@ -936,7 +974,7 @@ export class QrRecoveryService {
     devh.copy(cred, 29);
     cred.writeUInt32BE(credIat, 45);
     cred.writeUInt32BE(credExp, 49);
-    cred[53] = isMock ? 1 : 0;
+    cred[53] = 0;
 
     const sig = await this.d.keyring.sign(meta.kid, Buffer.concat([CRED_DOMAIN, cred]));
     const rec = {
@@ -949,28 +987,43 @@ export class QrRecoveryService {
       iatMs: credIat * 1000,
       expMs: credExp * 1000,
       status: "ISSUED",
-      isMock: !!isMock,
+      isMock: false,
+      candidateVersion,
+      grade: String(voter.grade),
+      queueBypass,
       credential: b64u(Buffer.concat([cred, sig])),
       voterId
     };
 
-    const writes = [electionScopeGuard(this.env, scope)];
-    if (existing?.cid) {
-      const old = await firestoreGet(this.env, `qr_credentials/${existing.cid}`);
-      if (old && old.status === "ISSUED") {
-        writes.push(buildSetWrite(this.env, `qr_credentials/${existing.cid}`, { status: "SUPERSEDED" }, { merge: true }));
-      }
+    const writes = [
+      ...ballotControlGuards(this.env, scope, control),
+      candidatePointerGuard(this.env, snapshot),
+      versionGuard(this.env, `voters/${voterId}`, voter),
+      versionGuard(this.env, "settings/qrSecurity", settings),
+      versionGuard(this.env, `qr_keys/${meta.kid}`, meta)
+    ];
+    if (old?.status === "ISSUED") {
+      writes.push(buildSetWrite(this.env, `qr_credentials/${old.cid}`, {
+        status: "SUPERSEDED", supersededAtMs: now
+      }, { currentDocument: { updateTime: old._updateTime } }));
     }
     writes.push(buildSetWrite(this.env, `qr_credentials/${rec.cid}`, rec, { merge: false, currentDocument: { exists: false } }));
-    writes.push(buildSetWrite(this.env, `qr_cred_by_voter/${voterId}`, { cid: rec.cid, updatedAtMs: now }, { merge: false }));
-    await firestoreCommit(this.env, writes);
-
+    writes.push(buildSetWrite(this.env, pointerPath, { electionId: scope.electionId, voterId, cid: rec.cid, updatedAtMs: now }, {
+      merge: false, currentDocument: existing ? { updateTime: existing._updateTime } : { exists: false }
+    }));
+    try {
+      await firestoreCommit(this.env, writes);
+    } catch (error) {
+      if (isWriteConflict(error)) throw new QrError("CREDENTIAL_CHANGED");
+      throw error;
+    }
     return this._credResponse(rec, meta, settings);
   }
 
   _credResponse(rec, meta, settings) {
     return {
       credential: rec.credential,
+      candidateVersion: rec.candidateVersion,
       kid: meta.kid,
       encPub: meta.encPub,
       eid: hex(eidFor(settings.electionId)),
@@ -1155,14 +1208,26 @@ export class QrRecoveryService {
       return fail("INVALID_CREDENTIAL", { reference: ref });
     }
     checks.duplicate = "ok";
-    return { ok: true, checks, ctx: { P, F, entries, credRec, ref, settings, meta, scope: st.scope, isMock: !!(F.flags & 1) } };
+    return { ok: true, checks, ctx: { P, F, entries, credRec, ref, settings, meta, scope: st.scope, gradeSessions: st.gradeSessions, isMock: !!(F.flags & 1) } };
   }
 
   async reconcile(ctx) {
     const voter = await firestoreGet(this.env, `voters/${ctx.credRec.voterId}`);
     if (!voter) return { decision: "REJECT", code: "INVALID_CREDENTIAL" };
     if (!["PENDING", "HISTORICAL"].includes(participation(voter, ctx.scope.electionId))) return { decision: "REJECT", code: "DUPLICATE_TRANSACTION" };
-    const { candidateMap, candidateHashMap } = await this.d.getCandidates();
+    const snapshot = await firestoreGet(this.env, "app_config/candidates_static");
+    if (!isBoundCandidateSnapshot(snapshot, ctx.scope.electionId) || !snapshot._updateTime ||
+        snapshot.candidateVersion !== ctx.credRec.candidateVersion) {
+      return { decision: "REJECT", code: "CANDIDATE_VERSION_CHANGED" };
+    }
+    if (ctx.gradeSessions?.[String(voter.grade)] !== true || String(voter.grade) !== ctx.credRec.grade ||
+        (voter.isMissed === true && voter.missedElectionId === ctx.scope.electionId)) {
+      return { decision: "REJECT", code: "INVALID_CREDENTIAL" };
+    }
+    if (!await this.d.canRedeemQueueTicket(ctx.scope, ctx.credRec)) {
+      return { decision: "REJECT", code: "INVALID_CREDENTIAL" };
+    }
+    const { candidateMap, candidateHashMap } = this.d.getCandidates(snapshot);
     const r = resolveBallot(ctx.entries, {
       candidateMap,
       candidateHashMap,
@@ -1172,7 +1237,7 @@ export class QrRecoveryService {
     const problems = [...r.issues, ...r.anomalies];
     if (voter.isTrap === true) problems.push("Voter account flagged for committee attention.");
     if (problems.length) return { decision: "REVIEW", issues: r.issues, anomalies: r.anomalies, reasons: problems };
-    return { decision: "CONFIRM_READY", selections: r.selections, grade: String(voter.grade), voter };
+    return { decision: "CONFIRM_READY", selections: r.selections, grade: String(voter.grade), voter, snapshot };
   }
 
   async inspect(text) {
@@ -1239,7 +1304,7 @@ export class QrRecoveryService {
         if (prior.electionId !== ctx.scope.electionId || prior.outcome !== "review" || !timingSafeEqualString(prior.ownerTag, ownerTag)) return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref });
       } else {
         try {
-          await firestoreCommit(this.env, [electionScopeGuard(this.env, ctx.scope), buildSetWrite(this.env, txPath, {
+          await firestoreCommit(this.env, [electionScopeGuard(this.env, ctx.scope), candidatePointerGuard(this.env, rc.snapshot), buildSetWrite(this.env, txPath, {
             electionId: ctx.scope.electionId, ownerTag, txId: F.txIdHex, outcome: "review", kid: F.kid,
             reasons: rc.reasons.slice(0, 10), adviserUid: adviserUid || null, processedAtMs,
             statusExpiresAtMs: this.now() + ctx.settings.packageTtlMinutes * 60000
@@ -1257,11 +1322,13 @@ export class QrRecoveryService {
     }
 
     const voterId = ctx.credRec.voterId;
-    const [txDoc, credDoc, voterDoc] = await Promise.all([
+    const pointerPath = credentialPointerPath(ctx.scope.electionId, voterId);
+    const [txDoc, credDoc, pointer] = await Promise.all([
       firestoreGet(this.env, txPath),
       firestoreGet(this.env, `qr_credentials/${F.cid}`),
-      firestoreGet(this.env, `voters/${voterId}`)
+      firestoreGet(this.env, pointerPath)
     ]);
+    const voterDoc = rc.voter;
 
     if (txDoc && (txDoc.electionId !== ctx.scope.electionId || !timingSafeEqualString(txDoc.ownerTag, ownerTag))) return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref });
     if (txDoc && txDoc.outcome === "confirmed") {
@@ -1278,9 +1345,10 @@ export class QrRecoveryService {
         checks: v.checks
       };
     }
-    if (!credDoc || !credDoc._updateTime || credDoc.electionId !== ctx.scope.electionId || credDoc.qrEpoch !== ctx.settings.electionId || credDoc.status !== "ISSUED") return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
-    if (!voterDoc) return errorBody("INVALID_CREDENTIAL", { reference: ctx.ref, checks: v.checks });
-    if (!["PENDING", "HISTORICAL"].includes(participation(voterDoc, ctx.scope.electionId))) return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
+    if (!credDoc?._updateTime || credDoc._updateTime !== ctx.credRec._updateTime ||
+        !pointer?._updateTime || pointer.cid !== F.cid || pointer.electionId !== ctx.scope.electionId || pointer.voterId !== voterId) {
+      return errorBody("CREDENTIAL_CHANGED", { reference: ctx.ref, checks: v.checks });
+    }
 
     if (this.d.enableOfficialRecovery !== true) return errorBody("SERVER_UNAVAILABLE", { reference: ctx.ref });
     if (!ctx.meta?._updateTime || !ctx.settings?._updateTime || !/^[0-9a-f]{8}$/.test(F.kid || "")) return errorBody("SERVER_UNAVAILABLE", { reference: ctx.ref });
@@ -1291,7 +1359,8 @@ export class QrRecoveryService {
         grade: rc.grade,
         selections: rc.selections,
         mock: ctx.isMock,
-        scope: ctx.scope
+        scope: ctx.scope,
+        snapshot: rc.snapshot
       });
 
       for (const [path, version] of [[`qr_keys/${F.kid}`, ctx.meta._updateTime], ["settings/qrSecurity", ctx.settings._updateTime]]) {
@@ -1311,7 +1380,7 @@ export class QrRecoveryService {
           { merge: true, currentDocument: { updateTime: credDoc._updateTime } }
         )
       );
-      writes.push(buildDeleteWrite(this.env, `qr_cred_by_voter/${voterId}`));
+      writes.push(buildDeleteWrite(this.env, pointerPath, { updateTime: pointer._updateTime }));
       writes.push(
         buildSetWrite(
           this.env,
@@ -1329,14 +1398,14 @@ export class QrRecoveryService {
           { merge: false, currentDocument: txDoc?._updateTime ? { updateTime: txDoc._updateTime } : { exists: false } }
         )
       );
-      await firestoreCommit(this.env, writes);
+      const committed = await firestoreCommit(this.env, writes);
       // Firestore recovery is committed atomically; R2 is an optional mirror.
       let mirrored = false;
       try { mirrored = await putRecovery(this.env, ctx.scope.electionId, voterId, recovery); } catch {}
 
       if (this.d.afterCommit) {
         try {
-          await this.d.afterCommit({ voterId, scope: ctx.scope, grade: rc.grade, selections: rc.selections });
+          await this.d.afterCommit({ voterId, scope: ctx.scope, grade: rc.grade, commitTime: committed.commitTime });
         } catch {}
       }
 
@@ -1355,8 +1424,8 @@ export class QrRecoveryService {
       };
     } catch (e) {
       const msg = String(e?.message || e);
-      if (/FAILED_PRECONDITION|ALREADY_EXISTS/i.test(msg)) {
-        return errorBody("DUPLICATE_TRANSACTION", { reference: ctx.ref, checks: v.checks });
+      if (isWriteConflict(e)) {
+        return errorBody("CREDENTIAL_CHANGED", { reference: ctx.ref, checks: v.checks });
       }
       const code = /unavailable|deadline|aborted|contention/i.test(msg) ? "SERVER_UNAVAILABLE" : "STORAGE_FAILURE";
       return errorBody(code, { reference: ctx.ref });

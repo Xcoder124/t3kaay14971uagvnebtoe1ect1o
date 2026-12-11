@@ -1,6 +1,6 @@
 import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { scopedLoginVoter } from "../lib/election-baseline.js";
-import { rosterIdentity, rosterMatches, rosterCacheKey } from "../lib/versioned-projection.js";
+import { publishVoterProjection, rosterIdentity, rosterMatches, rosterCacheKey } from "../lib/versioned-projection.js";
 import { controlGuard } from "../lib/election-control.js";
 import { firestoreSnapshotAnchor } from "../lib/firebase.js";
 import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
@@ -24,10 +24,8 @@ import {
   firestoreRunQuery,
   firestoreSet,
   rtdbGet,
-  rtdbRemove,
   rtdbSet,
   rtdbTransaction,
-  rtdbUpdate,
   signJwtHS256
 } from "../lib/firebase.js";
 import {
@@ -404,7 +402,10 @@ export function registerVoterRoutes(app) {
 
   app.get("/api/admin/voters/validation", requireAuth, requireRole("admin"), async (c) => {
     const scope = await requireElectionScope(c.env);
-    const voters = (await firestoreList(c.env, "voters")).map(toCompactRosterEntry);
+    const voters = (await firestoreList(c.env, "voters")).map(voter => ({
+      ...toCompactRosterEntry(voter),
+      participation: participationView(voter, scope.electionId)
+    }));
     const checkedScope = await requireElectionScope(c.env);
     if (checkedScope._updateTime !== scope._updateTime) return c.json({error: "Election changed; retry validation."}, 409);
     const norm = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
@@ -413,7 +414,7 @@ export function registerVoterRoutes(app) {
     const issueIds = new Set();
 
     for (const v of voters) {
-      const view = participationView(v, scope.electionId);
+      const view = v.participation;
       const {hasVoted, deletionProtected, participation: participationState} = view;
       const key = norm(v.name);
       if (key) {
@@ -573,8 +574,8 @@ export function registerVoterRoutes(app) {
       return c.json({ error: "Cannot remove a voter that has already voted." }, 409);
     }
     if (!v._updateTime) return c.json({error: "Voter version unavailable."}, 503);
-    await commitAdministrativeMutation(c.env, scope, control, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
-    await rtdbRemove(c.env, `voterStatus/${docId}`).catch(() => {});
+    const commit = await commitAdministrativeMutation(c.env, scope, control, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
+    await publishVoterProjection(c.env, docId, commit.commitTime, { electionId: scope.electionId, deleted: true }).catch(() => {});
     invalidate("voters:roster");
     await logAdminAction(c, "VOTER_DELETE", { voterId: docId, voterName: v.name || "Unknown" });
     return c.json({ success: true });
@@ -583,7 +584,11 @@ export function registerVoterRoutes(app) {
   app.post("/admin/voters/reset", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     const scope = await requireElectionScope(c.env);
     const control = await readElectionControl(c.env, scope);
+    if (control.mode === "OPEN") return c.json({ error: "Pause or close voting before resetting a ballot.", code: "VOTER_RESET_REQUIRES_PAUSE" }, 409);
     const body = await c.req.json().catch(() => ({}));
+    if (body.electionId != null && body.electionId !== scope.electionId) {
+      return c.json({ error: "Election changed. Reload the roster.", code: "ELECTION_SESSION_CHANGED" }, 409);
+    }
     const rawId = sanitizeInput(body.id || "");
     const rawLvn = sanitizeInput(body.lvn || "");
     const providedReceipt = sanitizeInput(body.receipt || "").toLowerCase();
@@ -614,7 +619,7 @@ export function registerVoterRoutes(app) {
         targetReceipt = saved?.receipt || null;
       }
       if (!targetReceipt) {
-        return c.json({ error: "Cannot reset: this voter's ballot could not be identified. Provide the receipt the voter was given." }, 409);
+        return c.json({ error: "Cannot reset: this voter's ballot could not be identified. Provide the receipt the voter was given.", code: "VOTER_RESET_RECEIPT_REQUIRED" }, 409);
       }
       if (voterData.ballotCommit) {
         if (!timingSafeEqualString(voterData.ballotCommit, receiptCommitment(c.env, docId, targetReceipt))) {
@@ -667,8 +672,10 @@ export function registerVoterRoutes(app) {
       )
     );
     if (recoveryDoc) writes.push(recoveryDeleteWrite(c.env, scope.electionId, docId, recoveryDoc));
-    await commitAdministrativeMutation(c.env, scope, control, writes);
-    await rtdbSet(c.env, `voterStatus/${docId}`, { electionId: scope.electionId, hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis() });
+    const commit = await commitAdministrativeMutation(c.env, scope, control, writes);
+    await publishVoterProjection(c.env, docId, commit.commitTime, {
+      electionId: scope.electionId, hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis()
+    }).catch(() => {});
     invalidate("voters:roster");
     invalidate("dashboard:");
     invalidate("pubrec:");
@@ -685,10 +692,13 @@ export function registerVoterRoutes(app) {
     const hashedLVN = hashLVN(c.env, lvn);
     const voter = await firestoreGet(c.env, `voters/${hashedLVN}`);
     if (!voter?._updateTime) return c.json({error:"Voter unavailable."},404);
-    await commitAdministrativeMutation(c.env, scope, control, [
+    if (voter.missedElectionId !== scope.electionId || voter.isMissed !== true) return c.json({ success: true });
+    const commit = await commitAdministrativeMutation(c.env, scope, control, [
       buildSetWrite(c.env, `voters/${hashedLVN}`, { isMissed: false }, { merge: true, currentDocument:{updateTime:voter._updateTime}, deleteFields: ["missedAt", "missedAtMs", "missedElectionId"] })
     ]);
-    await rtdbUpdate(c.env, `voterStatus/${hashedLVN}`, { isMissed: false, electionId:scope.electionId }).catch(() => {});
+    await publishVoterProjection(c.env, hashedLVN, commit.commitTime, {
+      ...participationView({ ...voter, isMissed: false }, scope.electionId), updatedAt: coarseMillis()
+    }).catch(() => {});
     await logAdminAction(c, "RESET_MISSED", { lvn: "***" });
     return c.json({ success: true });
   });
@@ -697,26 +707,33 @@ export function registerVoterRoutes(app) {
     const scope = await requireElectionScope(c.env);
     const control = await readElectionControl(c.env, scope);
     const activeGrade = scope?.activeGrade || "ALL";
-    const where = [["hasVoted", "==", false]];
+    const where = [];
     if (activeGrade && activeGrade !== "ALL" && activeGrade !== 0) {
       where.push(["grade", "==", String(activeGrade)]);
     }
-    const unvoted = await firestoreRunQuery(c.env, "voters", { where });
+    const unvoted = (await Promise.all([false, true].map(hasVoted => firestoreRunQuery(c.env, "voters", {
+      where: [...where, ["hasVoted", "==", hasVoted]]
+    })))).flat();
     const nowMs = Date.now();
     const writes = [];
-    const rtdbMissed = {};
+    const missedIds = [];
     for (const v of unvoted) {
-      if (participation(v,scope.electionId) === "PENDING" && !(v.isMissed && v.missedElectionId === scope.electionId)) {
+      if (["PENDING", "HISTORICAL"].includes(participation(v, scope.electionId)) && !(v.isMissed && v.missedElectionId === scope.electionId)) {
         if (!v._updateTime) return c.json({error:"Voter version unavailable."},503);
-        rtdbMissed[`${v._docId}/isMissed`] = true;
-        rtdbMissed[`${v._docId}/electionId`] = scope.electionId;
+        missedIds.push(v._docId);
         writes.push(buildSetWrite(c.env, `voters/${v._docId}`, { isMissed: true, missedElectionId: scope.electionId, missedAtMs: nowMs }, {currentDocument: {updateTime: v._updateTime}}));
       }
     }
     if (writes.length > 398) return c.json({error:"Session end exceeds atomic batch limit; coordinated bulk maintenance required.",code:"ATOMIC_COMMIT_LIMIT"},409);
-    if (writes.length > 0) await commitAdministrativeMutation(c.env, scope, control, writes);
-    if (Object.keys(rtdbMissed).length > 0) {
-      await rtdbUpdate(c.env, "voterStatus", rtdbMissed).catch(() => {});
+    if (writes.length > 0) {
+      const commit = await commitAdministrativeMutation(c.env, scope, control, writes);
+      const status = { electionId: scope.electionId, hasVoted: false, isMissed: true, integrityStatus: "PENDING", updatedAt: coarseMillis(nowMs) };
+      c.executionCtx.waitUntil((async () => {
+        for (let i = 0; i < missedIds.length; i += 12) {
+          await Promise.all(missedIds.slice(i, i + 12).map(id =>
+            publishVoterProjection(c.env, id, commit.commitTime, status).catch(() => {})));
+        }
+      })());
     }
     await logAdminAction(c, "SESSION_END", { count: writes.length });
     return c.json({ success: true, count: writes.length });

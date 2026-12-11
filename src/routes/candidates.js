@@ -7,7 +7,6 @@ import { requireElectionScope } from "../lib/election-scope.js";
 import { firestoreGet, firestoreList, firestoreSet, rtdbGet } from "../lib/firebase.js";
 import { hashCandidateId, sanitizeInput } from "../lib/crypto.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
-import { r2GetJson, r2PutJson } from "../lib/r2.js";
 import { logAdminAction, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 
 const ALL_POSITIONS = ["president", "vp", "secretary", "treasurer", "auditor", "pio", "protocol", "rep7", "rep8", "rep9", "rep10", "rep11", "rep12"];
@@ -60,6 +59,10 @@ export function registerCandidateRoutes(app) {
         }))
     })).filter((p) => p.options.length > 0);
     c.header("Cache-Control", "no-store");
+    if (staticDoc.candidateVersion) {
+      c.header("X-Election-Id", staticDoc.electionId);
+      c.header("X-Candidate-Version", staticDoc.candidateVersion);
+    }
     return c.json(out);
   });
 

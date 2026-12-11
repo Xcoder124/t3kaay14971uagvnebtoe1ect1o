@@ -6,12 +6,18 @@
   "main": "src/index.js",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test": "node --test --test-reporter=tap tests/offline.test.mjs",
+    "test:emulators": "firebase emulators:exec --only firestore,database --project demo-eboto-integration --config firebase.integration.json 'node --test tests/emulator.test.mjs'",
+    "test:browser": "playwright test",
+    "test:volume": "firebase emulators:exec --only firestore,database --project demo-eboto-integration --config firebase.integration.json 'node tests/load.mjs && node tests/archive-volume.mjs'"
   },
   "dependencies": {
     "hono": "^4.6.14"
   },
   "devDependencies": {
-    "wrangler": "^3.99.0"
+    "@playwright/test": "1.66.0",
+    "firebase-tools": "15.13.0",
+    "wrangler": "4.173.1"
   }
 }

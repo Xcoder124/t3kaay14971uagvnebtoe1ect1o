@@ -1,3 +1,4 @@
+import { publishVoterProjection } from "../lib/versioned-projection.js";
 import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { sessionMatchesElection } from "../lib/election-baseline.js";
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
@@ -22,7 +23,6 @@ import {
   firestoreSet,
   rtdbGet,
   rtdbRemove,
-  rtdbSet,
   rtdbTransaction
 } from "../lib/firebase.js";
 import {
@@ -31,6 +31,8 @@ import {
   hashCandidateId,
   HEX64,
   maskReceipt,
+  openSealedJson,
+  sealJson,
   receiptCommitment,
   sanitizeInput,
   stableStringify,
@@ -39,7 +41,6 @@ import {
 } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
-import { r2GetJson, r2PutJson } from "../lib/r2.js";
 import { invalidate, memo } from "../lib/cache.js";
 import { makeRecoveryRecord, recoveryWrite, readVerifiedElectionRecovery } from "../lib/recovery-store.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
@@ -248,7 +249,7 @@ export function registerVotingRoutes(app) {
       return c.json({ error: "Live voting disabled during mock election." }, 403);
     }
 
-    const { selections, timestamp, nonce } = await c.req.json().catch(() => ({}));
+    const { selections, timestamp, nonce, candidateVersion } = await c.req.json().catch(() => ({}));
     if (!selections || typeof selections !== "object") return c.json({ error: "Invalid ballot format." }, 400);
     if (typeof timestamp !== "number" || Math.abs(Date.now() - timestamp) > 600_000) {
       return c.json({ error: "Request expired. Please check your device clock." }, 400);
@@ -279,6 +280,9 @@ export function registerVotingRoutes(app) {
 
     const candidateSnapshot = await firestoreGet(c.env, "app_config/candidates_static");
     if (!isBoundCandidateSnapshot(candidateSnapshot, scope.electionId) || !candidateSnapshot._updateTime) return c.json({ error: "Publish candidates for this election before voting.", code: "CANDIDATE_SCOPE_UNVERIFIED" }, 409);
+    if (candidateVersion != null && candidateVersion !== candidateSnapshot.candidateVersion) {
+      return c.json({ error: "The candidate list changed. Reload the ballot.", code: "CANDIDATE_VERSION_CHANGED" }, 409);
+    }
     let validatedSelections;
     try {
       validatedSelections = await validateSelections(c.env, selections, grade, candidateSnapshot);
@@ -305,55 +309,63 @@ export function registerVotingRoutes(app) {
     }
 
     const shardId = `chain_${scope.electionId}_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
-    const chainDoc = await firestoreGet(c.env, `_meta/${shardId}`);
-    const prevHash = chainDoc?.hash || `GENESIS_${shardId}`;
-    const sequence = Number(chainDoc?.count || 0) + 1;
+    let chainDoc = await firestoreGet(c.env, `_meta/${shardId}`);
     const receipt = crypto.randomBytes(32).toString("hex");
-    const currentHash = crypto.createHash("sha256").update(receipt + prevHash + canonicalSelections).digest("hex");
     const nowMs = Date.now();
     if (!voter._updateTime) return c.json({ error: "Voter version unavailable." }, 503);
 
-    const recovery = makeRecoveryRecord(c.env, { electionId: scope.electionId, voterId: hashedLVN, ballotKey: retryKey, receipt, hash: currentHash, shardId, expiresAtMs: nowMs + RECOVERY_TTL_MS });
-    try {
-      await firestoreCommit(c.env, [
-        recoveryWrite(c.env, scope.electionId, hashedLVN, recovery),
-        ...ballotControlGuards(c.env, scope, control),
-        candidatePointerGuard(c.env, candidateSnapshot),
-        buildSetWrite(
-          c.env,
-          `voters/${hashedLVN}`,
-          { hasVoted: true, votedElectionId: scope.electionId, votingStatus: "VOTED", integrityStatus: "VALID", assistedVoted: false, votedAtMs: coarseMillis(nowMs), ballotCommit: receiptCommitment(c.env, hashedLVN, receipt) },
-          { merge: true, currentDocument: { updateTime: voter._updateTime } }
-        ),
-        buildSetWrite(
-          c.env,
-          `votes/${receipt}`,
-          { electionId: scope.electionId, candidateVersion: candidateSnapshot.candidateVersion, selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
-          { merge: false, currentDocument: { exists: false } }
-        ),
-        buildSetWrite(
-          c.env,
-          `_meta/${shardId}`,
-          { electionId: scope.electionId, hash: currentHash, count: sequence, updatedAtMs: nowMs },
-          { merge: true, currentDocument: chainHeadPrecondition(scope.electionId, shardId, chainDoc) }
-        )
-      ]);
-    } catch (err) {
-      const msg = String(err.message || "");
-      if (msg.includes("ALREADY_EXISTS") || msg.includes("FAILED_PRECONDITION")) {
-        return c.json({ error: "Concurrent or duplicate ballot submission detected. Please retry." }, 409);
+    let committed, currentHash;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const prevHash = chainDoc?.hash || `GENESIS_${shardId}`;
+      const sequence = Number(chainDoc?.count || 0) + 1;
+      currentHash = crypto.createHash("sha256").update(receipt + prevHash + canonicalSelections).digest("hex");
+      const recovery = makeRecoveryRecord(c.env, { electionId: scope.electionId, voterId: hashedLVN, ballotKey: retryKey,
+        receipt, hash: currentHash, shardId, expiresAtMs: nowMs + RECOVERY_TTL_MS });
+      try {
+        committed = await firestoreCommit(c.env, [
+          recoveryWrite(c.env, scope.electionId, hashedLVN, recovery),
+          ...ballotControlGuards(c.env, scope, control),
+          candidatePointerGuard(c.env, candidateSnapshot),
+          buildSetWrite(
+            c.env,
+            `voters/${hashedLVN}`,
+            { hasVoted: true, votedElectionId: scope.electionId, votingStatus: "VOTED", integrityStatus: "VALID", assistedVoted: false, votedAtMs: coarseMillis(nowMs), ballotCommit: receiptCommitment(c.env, hashedLVN, receipt) },
+            { merge: true, currentDocument: { updateTime: voter._updateTime } }
+          ),
+          buildSetWrite(
+            c.env,
+            `votes/${receipt}`,
+            { electionId: scope.electionId, candidateVersion: candidateSnapshot.candidateVersion, selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
+            { merge: false, currentDocument: { exists: false } }
+          ),
+          buildSetWrite(
+            c.env,
+            `_meta/${shardId}`,
+            { electionId: scope.electionId, hash: currentHash, count: sequence, updatedAtMs: nowMs },
+            { merge: true, currentDocument: chainHeadPrecondition(scope.electionId, shardId, chainDoc) }
+          )
+        ]);
+        break;
+      } catch (error) {
+        if (!["ALREADY_EXISTS", "FAILED_PRECONDITION", "ABORTED", "NOT_FOUND"].includes(error.status)) throw error;
+        if (attempt === 2) break;
+        // The other preconditions stay fixed. A retry can rebase only the append.
+        const updatedHead = await firestoreGet(c.env, `_meta/${shardId}`);
+        if (!updatedHead || updatedHead._updateTime === chainDoc?._updateTime) break;
+        chainDoc = updatedHead;
       }
-      throw err;
+    }
+    if (!committed) {
+      return c.json({ error: "Concurrent or duplicate ballot submission detected. Please retry.", code: "BALLOT_COMMIT_CONFLICT" }, 409);
     }
 
     const postTasks = [
-      rtdbSet(c.env, `voterStatus/${hashedLVN}`, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
+      publishVoterProjection(c.env, hashedLVN, committed.commitTime, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
       rtdbRemove(c.env, `activeSessionsByElection/${scope.electionId}/${hashedLVN}`).catch(() => {})
     ];
     if (unifiedConfig.operational.isQueue === true) {
       postTasks.push(mutateQueue(c.env,{electionId:scope.electionId,grade,uid:hashedLVN,action:"release"}).catch(()=>{}));
     }
-    invalidate("dashboard:");
     invalidate("pubrec:");
     c.executionCtx.waitUntil(Promise.all(postTasks));
 
@@ -365,46 +377,68 @@ export function registerVotingRoutes(app) {
     const authorized = c.req.query("public") !== "1" && await isAdminRequest(c);
     if (!authorized) return c.json(await loadPublicResults(c.env));
     const scope = await requireElectionScope(c.env);
-    const aggregate = await firestoreGet(c.env, "aggregates/dashboard");
     const isLive = scope.isLive === true && scope.isPaused !== true;
-    return c.json(selectInternalDashboard({authorized,electionId:scope.electionId,aggregate,isLive}));
+    const aggregate = await memo(`dashboard:admin:${c.env.FIREBASE_PROJECT_ID}:${scope.electionId}:${scope._updateTime}`, 20_000, async () => {
+      const saved = await firestoreGet(c.env, "aggregates/dashboard");
+      if (!isLive) return saved;
+      const conditions = [["votedElectionId", "==", scope.electionId], ["hasVoted", "==", true]];
+      const [total, voted, grades] = await Promise.all([
+        firestoreCount(c.env, "voters"),
+        firestoreCount(c.env, "voters", conditions),
+        Promise.all(Object.entries(saved?.electionId === scope.electionId ? saved.stats?.grades || {} : {}).map(async ([grade, data]) => [
+          grade, { ...data, voted: await firestoreCount(c.env, "voters", [...conditions, ["grade", "==", grade]]) }
+        ])).then(Object.fromEntries)
+      ]);
+      return { electionId: scope.electionId, stats: { total, voted, grades, percentage: (total ? voted / total * 100 : 0).toFixed(1) },
+        leaderboard: saved?.electionId === scope.electionId ? saved.leaderboard : {}, updatedAtMs: Date.now() };
+    }, { allowStaleOnEmergency: false, scaleWithBudget: false });
+    return c.json(selectInternalDashboard({ authorized, electionId: scope.electionId, aggregate, isLive }));
   });
 
   app.get("/public-receipts", async (c) => {
     const rl = await checkRateLimitKV(c.env, `pubrec:${getClientIp(c)}`, 20, 60);
     if (rl.limited) return c.json({ error: "Too many requests. Please slow down." }, 429);
 
-    const limit = Math.min(Math.max(parseInt(c.req.query("limit") || "50", 10), 1), 100);
+    const requestedLimit = Number.parseInt(c.req.query("limit") || "", 10);
+    const limit = Math.min(Math.max(Number.isFinite(requestedLimit) ? requestedLimit : 50, 1), 100);
     const cursor = c.req.query("cursor") || null;
+    const { electionId } = await requireElectionScope(c.env);
+    const cursorData = cursor?.length <= 512 ? openSealedJson(c.env, cursor) : null;
+    let start = null;
+    if (cursorData?.kind === "public-receipt-page" && Number.isSafeInteger(cursorData.createdAtMs) &&
+        /^(?:revoke_)?[a-f0-9]{64}$/.test(cursorData.id)) {
+      if (cursorData.electionId !== electionId) {
+        return c.json({ code: "ELECTION_SESSION_CHANGED", error: "Election changed. Reload the public ledger." }, 409);
+      }
+      start = cursorData;
+    } else if (cursor) {
+      return c.json({ code: "RECEIPT_CURSOR_INVALID", error: "Reload the public ledger from the first page." }, 400);
+    }
 
-    const cMs = cursor ? new Date(cursor).getTime() : NaN;
-    const scope=await requireElectionScope(c.env);
-    const electionId=scope.electionId;
-    const cacheKey = `pubrec:${c.env.FIREBASE_PROJECT_ID}:${electionId}:${limit}:${Number.isFinite(cMs) ? cMs : "first"}`;
-    const page = await memo(cacheKey, 15_000, async () => {
-      const q = { where:[["electionId","==",electionId]], orderBy: [["createdAtMs", "ASCENDING"]], limit };
-      if (Number.isFinite(cMs)) q.startAfter = [cMs];
-      return firestoreRunQuery(c.env, "votes", q);
-    });
-    const filtered = page.filter(v=>v.electionId===electionId);
-    const sliceDocs = filtered.slice(0, limit);
-    let lastTimestamp = null;
-    const receipts = sliceDocs.map((data) => {
+    const where = [["electionId", "==", electionId]];
+    const cacheKey = `pubrec:${c.env.FIREBASE_PROJECT_ID}:${electionId}:${limit}:${start ? start.createdAtMs + ":" + start.id : "first"}`;
+    const page = await memo(cacheKey, 15_000, () => firestoreRunQuery(c.env, "votes", {
+      where, orderBy: [["createdAtMs", "ASCENDING"], ["__name__", "ASCENDING"]], limit,
+      ...(start ? { startAfter: [start.createdAtMs], startAfterDocument: `votes/${start.id}` } : {})
+    }));
+    const sliceDocs = page.filter(vote => vote.electionId === electionId);
+    const receipts = sliceDocs.map(data => {
       const ms = toMillis(data.createdAtMs || data.createdAt);
-      const ts = ms ? new Date(ms).toISOString() : null;
-      if (ts) lastTimestamp = ts;
-      const m = maskReceipt(c.env, data.receipt);
+      const receipt = maskReceipt(c.env, data.receipt);
       return {
-        receiptMask: m.mask,
-        receiptHash: m.hash,
-        timestamp: ts,
+        receiptMask: receipt.mask,
+        receiptHash: receipt.hash,
+        timestamp: ms ? new Date(ms).toISOString() : null,
         blockHash: data.hash,
         prevBlockHash: data.prevHash,
         sequence: data.sequence
       };
     });
-
-    const totalRecords = !cursor ? await memo(`pubrec:count:${c.env.FIREBASE_PROJECT_ID}:${electionId}`, 30_000, () => firestoreCount(c.env, "votes", [["electionId","==",electionId]]).catch(() => null)) : null;
+    const last = sliceDocs.at(-1);
+    const nextCursor = receipts.length === limit && Number.isSafeInteger(last.createdAtMs) && /^(?:revoke_)?[a-f0-9]{64}$/.test(last._docId)
+      ? sealJson(c.env, { kind: "public-receipt-page", electionId, createdAtMs: last.createdAtMs, id: last._docId })
+      : null;
+    const totalRecords = !cursor ? await memo(`pubrec:count:${c.env.FIREBASE_PROJECT_ID}:${electionId}`, 30_000, () => firestoreCount(c.env, "votes", where).catch(() => null)) : null;
     // No public chain certification from a historical or differently scoped summary.
     c.header("Cache-Control", "no-store");
     return c.json({
@@ -412,7 +446,7 @@ export function registerVotingRoutes(app) {
       receipts,
       pageSize: receipts.length,
       ...(totalRecords != null ? { totalRecords } : {}),
-      nextCursor: receipts.length === limit ? lastTimestamp : null,
+      nextCursor,
       pageIntegrity: crypto.createHash("sha256").update(JSON.stringify(receipts.map((r) => r.blockHash))).digest("hex")
     });
   });

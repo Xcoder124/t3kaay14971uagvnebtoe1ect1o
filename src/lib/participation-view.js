@@ -6,7 +6,7 @@ export function participationView(voter, electionId) {
   const voted = state === 'VOTED';
   const unknown = state === 'UNCLASSIFIED' || state === 'MISSING';
   const assisted = voted && (voter.assistedVoted === true || voter.votingStatus === 'ASSISTED VOTED');
-  const missed = state === 'PENDING' && voter.isMissed === true && voter.missedElectionId === electionId;
+  const missed = (state === 'PENDING' || state === 'HISTORICAL') && voter.isMissed === true && voter.missedElectionId === electionId;
   return {
     participation: state, electionId, hasVoted: voted ? true : unknown ? null : false,
     deletionProtected: state !== 'PENDING',

@@ -116,12 +116,9 @@ export function buildAssistedDeviceStatusPayload(data, expiresAtMs) {
 }
 
 export async function getStrictProtocolSettings(env) {
-  return memo("strictProtocols", 30000, async () => {
-    const doc = await firestoreGet(env, "settings/strictProtocols").catch(() => null);
-    if (!doc) {
-      await firestoreSet(env, "settings/strictProtocols", { maxDevices: STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES }, true).catch(() => {});
-      return { maxDevices: STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES };
-    }
+  return memo(`strictProtocols:${env.FIREBASE_PROJECT_ID}`, 30000, async () => {
+    const doc = await firestoreGet(env, "settings/strictProtocols");
+    if (!doc) return { maxDevices: STRICT_PROTOCOLS_DEFAULT_MAX_DEVICES };
     const raw = Number(doc?.maxDevices);
     const maxDevices = Number.isFinite(raw)
       ? Math.min(STRICT_PROTOCOLS_MAX_LIMIT, Math.max(1, raw))

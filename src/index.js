@@ -1,3 +1,4 @@
+import { requireElectionScope } from "./lib/election-scope.js";
 import {mutateQueue} from "./lib/election-queue.js";
 import { cleanupExpiredReceipts } from "./lib/receipt-cleanup.js";
 import { withOAuthContext } from "./lib/firebase.js";
@@ -22,13 +23,11 @@ import {
   buildDeleteWrite,
   buildSetWrite,
   firestoreCommit,
-  firestoreRunQuery,
-  rtdbGet,
-  rtdbRemove
+  firestoreRunQuery
 } from "./lib/firebase.js";
 
 const app = new Hono();
-const telemetryRoutes = [["GET", "/admin/advisers"], ["GET", "/admin/alerts"], ["GET", "/admin/alerts/logs"], ["GET", "/admin/alerts/status"], ["GET", "/admin/backups"], ["GET", "/admin/candidates"], ["GET", "/admin/election/audit"], ["GET", "/admin/election/state"], ["GET", "/admin/forms/submissions"], ["GET", "/admin/manual-verifications"], ["GET", "/admin/qr-keys"], ["GET", "/admin/settings/institution"], ["GET", "/admin/status"], ["GET", "/admin/users"], ["GET", "/admin/verify"], ["GET", "/admin/verify-chain"], ["GET", "/admin/voters"], ["GET", "/admin/whitelist-devices"], ["GET", "/ai/validation-status"], ["GET", "/api/admin/diagnostics"], ["GET", "/api/admin/firebase-usage"], ["GET", "/api/admin/read-meter"], ["GET", "/api/admin/report-data"], ["GET", "/api/admin/system-health/readings"], ["GET", "/api/admin/voters/validation"], ["GET", "/api/firebase-config"], ["GET", "/api/system/health"], ["GET", "/api/system/quota-status"], ["GET", "/assisted-device/status"], ["GET", "/candidates"], ["GET", "/dashboard"], ["GET", "/invite/accept"], ["GET", "/invite/verify"], ["GET", "/mock/candidates"], ["GET", "/public-receipts"], ["GET", "/settings"], ["GET", "/vote/status"], ["GET", "/voter/submit-token"], ["POST", "/admin/add-party"], ["POST", "/admin/advisers"], ["POST", "/admin/backups"], ["POST", "/admin/correct-name"], ["POST", "/admin/delete"], ["POST", "/admin/election/new-session"], ["POST", "/admin/election/reset"], ["POST", "/admin/integrity-check"], ["POST", "/admin/login"], ["POST", "/admin/logout"], ["POST", "/admin/privacy/scrub"], ["POST", "/admin/publish/candidates"], ["POST", "/admin/publish/results"], ["POST", "/admin/purge"], ["POST", "/admin/qr-keys/generate"], ["POST", "/admin/qr-keys/revoke"], ["POST", "/admin/qr-keys/rotate"], ["POST", "/admin/qr-keys/schedule"], ["POST", "/admin/qr-keys/settings"], ["POST", "/admin/reauth"], ["POST", "/admin/recovery/inspect"], ["POST", "/admin/recovery/process"], ["POST", "/admin/recovery/tx-status"], ["POST", "/admin/restore"], ["POST", "/admin/retally"], ["POST", "/admin/session/end"], ["POST", "/admin/settings/institution"], ["POST", "/admin/settings/schedule"], ["POST", "/admin/settings/session"], ["POST", "/admin/strict-protocols/settings"], ["POST", "/admin/system/status"], ["POST", "/admin/test-alert"], ["POST", "/admin/users/create"], ["POST", "/admin/users/delete"], ["POST", "/admin/users/invite-batch"], ["POST", "/admin/users/set-role"], ["POST", "/admin/verify-key"], ["POST", "/admin/voters/add"], ["POST", "/admin/voters/cache-refresh"], ["POST", "/admin/voters/delete"], ["POST", "/admin/voters/reset"], ["POST", "/admin/voters/reset-missed"], ["POST", "/admin/whitelist-tokens"], ["POST", "/admin/whitelist/revoke"], ["POST", "/adviser-alerts"], ["POST", "/ai/manual-verification"], ["POST", "/ai/validate-name"], ["POST", "/ai/voters/add"], ["POST", "/client-error-report"], ["POST", "/invite/accept"], ["POST", "/logout"], ["POST", "/recovery/credential"], ["POST", "/recovery/status"], ["POST", "/submit-review"], ["POST", "/verify"], ["POST", "/verify-receipt"], ["POST", "/verify-vote"], ["POST", "/vote"], ["POST", "/vote/recovery"], ["DELETE", "/admin/advisers/:id"], ["GET", "/admin/backups/:id/download"], ["GET", "/admin/voters/reveal-lvn/:id"], ["GET", "/ai/manual-verification/:id/status"], ["POST", "/activate/:token"], ["POST", "/admin/alerts/:id/acknowledge"], ["POST", "/admin/alerts/:id/dismiss"], ["POST", "/admin/manual-verifications/:id/approve"]];
+const telemetryRoutes = [["GET", "/admin/advisers"], ["GET", "/admin/alerts"], ["GET", "/admin/alerts/logs"], ["GET", "/admin/alerts/status"], ["GET", "/admin/backups"], ["GET", "/admin/candidates"], ["GET", "/admin/election/audit"], ["GET", "/admin/election/state"], ["GET", "/admin/forms/submissions"], ["GET", "/admin/manual-verifications"], ["GET", "/admin/qr-keys"], ["GET", "/admin/settings/institution"], ["GET", "/admin/status"], ["GET", "/admin/users"], ["GET", "/admin/verify"], ["GET", "/admin/verify-chain"], ["GET", "/admin/voters"], ["GET", "/admin/whitelist-devices"], ["GET", "/ai/validation-status"], ["GET", "/api/admin/diagnostics"], ["GET", "/api/admin/firebase-usage"], ["GET", "/api/admin/read-meter"], ["GET", "/api/admin/report-data"], ["GET", "/api/admin/system-health/readings"], ["GET", "/api/admin/voters/validation"], ["GET", "/api/firebase-config"], ["GET", "/api/system/health"], ["GET", "/api/system/quota-status"], ["GET", "/assisted-device/status"], ["GET", "/candidates"], ["GET", "/dashboard"], ["GET", "/invite/accept"], ["GET", "/invite/verify"], ["GET", "/mock/candidates"], ["GET", "/public-receipts"], ["GET", "/settings"], ["GET", "/vote/status"], ["GET", "/voter/queue-status"], ["GET", "/voter/submit-token"], ["POST", "/admin/add-party"], ["POST", "/admin/advisers"], ["POST", "/admin/backups"], ["POST", "/admin/correct-name"], ["POST", "/admin/delete"], ["POST", "/admin/election/new-session"], ["POST", "/admin/election/reset"], ["POST", "/admin/integrity-check"], ["POST", "/admin/login"], ["POST", "/admin/logout"], ["POST", "/admin/privacy/scrub"], ["POST", "/admin/publish/candidates"], ["POST", "/admin/publish/results"], ["POST", "/admin/purge"], ["POST", "/admin/qr-keys/generate"], ["POST", "/admin/qr-keys/revoke"], ["POST", "/admin/qr-keys/rotate"], ["POST", "/admin/qr-keys/schedule"], ["POST", "/admin/qr-keys/settings"], ["POST", "/admin/reauth"], ["POST", "/admin/recovery/inspect"], ["POST", "/admin/recovery/process"], ["POST", "/admin/recovery/tx-status"], ["POST", "/admin/restore"], ["POST", "/admin/retally"], ["POST", "/admin/session/end"], ["POST", "/admin/settings/institution"], ["POST", "/admin/settings/schedule"], ["POST", "/admin/settings/session"], ["POST", "/admin/strict-protocols/settings"], ["POST", "/admin/system/status"], ["POST", "/admin/test-alert"], ["POST", "/admin/users/create"], ["POST", "/admin/users/delete"], ["POST", "/admin/users/invite-batch"], ["POST", "/admin/users/set-role"], ["POST", "/admin/verify-key"], ["POST", "/admin/voters/add"], ["POST", "/admin/voters/cache-refresh"], ["POST", "/admin/voters/delete"], ["POST", "/admin/voters/reset"], ["POST", "/admin/voters/reset-missed"], ["POST", "/admin/whitelist-tokens"], ["POST", "/admin/whitelist/revoke"], ["POST", "/adviser-alerts"], ["POST", "/ai/manual-verification"], ["POST", "/ai/validate-name"], ["POST", "/ai/voters/add"], ["POST", "/client-error-report"], ["POST", "/invite/accept"], ["POST", "/logout"], ["POST", "/recovery/credential"], ["POST", "/recovery/status"], ["POST", "/submit-review"], ["POST", "/verify"], ["POST", "/verify-receipt"], ["POST", "/verify-vote"], ["POST", "/vote"], ["POST", "/vote/recovery"], ["DELETE", "/admin/advisers/:id"], ["GET", "/admin/backups/:id/download"], ["GET", "/admin/voters/reveal-lvn/:id"], ["GET", "/ai/manual-verification/:id/status"], ["POST", "/activate/:token"], ["POST", "/admin/alerts/:id/acknowledge"], ["POST", "/admin/alerts/:id/dismiss"], ["POST", "/admin/manual-verifications/:id/approve"]];
 function telemetryRoute(method, path) {
   return telemetryRoutes.find(([m, pattern]) => m === method && pattern.split("/").length === path.split("/").length && pattern.split("/").every((part, i) => part.startsWith(":") || part === path.split("/")[i]))?.[1] || "_unmatched";
 }
@@ -52,6 +51,7 @@ app.use("*", async (c, next) => {
       return "";
     },
     credentials: true,
+    exposeHeaders: ["X-Election-Id", "X-Candidate-Version"],
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: [
       "Content-Type",
@@ -122,9 +122,12 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   const d = new Date(scheduledTime);
   const isDailySlot = d.getUTCHours() === 3 && d.getUTCMinutes() < 15;
 
-  let cfg;
+  let cfg, scope;
   let configError = null;
-  try { cfg = await getUnifiedConfig(env); } catch (e) {
+  try {
+    scope = await requireElectionScope(env);
+    cfg = await getUnifiedConfig(env, { scope });
+  } catch (e) {
     configError = e instanceof Error ? e : new Error(String(e));
     console.error("[CRON] config read failed:", configError.message);
   }
@@ -146,7 +149,7 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   // Keep independent QR maintenance, but do not assume an unknown election is idle.
   if (configError) throw configError;
   // Repair a failed lifecycle mirror from fresh authoritative state.
-  await repairLifecycleProjection(env).catch(e=>console.error("[CRON] lifecycle mirror repair failed:",e?.message));
+  await repairLifecycleProjection(env, scope).catch(e=>console.error("[CRON] lifecycle mirror repair failed:",e?.message));
 
   if (!live && !isDailySlot) return; // idle: ~1 config read + keyring tick per 15 min
 

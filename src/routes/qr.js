@@ -1,3 +1,6 @@
+import { publishVoterProjection } from "../lib/versioned-projection.js";
+import { candidatePointerGuard } from "../lib/candidate-snapshot.js";
+import { mutateQueue, readQueueStatus } from "../lib/election-queue.js";
 import { sessionMatchesElection } from "../lib/election-baseline.js";
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
@@ -10,9 +13,7 @@ import {
   buildSetWrite,
   firestoreAdd,
   firestoreGet,
-  firestoreList,
-  rtdbRemove,
-  rtdbSet
+  rtdbRemove
 } from "../lib/firebase.js";
 import {
   coarseMillis,
@@ -32,7 +33,6 @@ import {
 } from "../lib/qr-recovery.js";
 import {
   checkRateLimitKV,
-  getClientIp,
   isRoleAssignedToQrScanner,
   logAdminAction,
   logSecurityEvent,
@@ -42,7 +42,6 @@ import {
   verifyCSRF
 } from "../middleware/auth.js";
 import { getUnifiedConfig } from "./settings.js";
-import { getPublishedCandidatesPayload } from "./candidates.js";
 
 
 const SHARD_COUNT = 64;
@@ -90,6 +89,7 @@ function buildQrService(env, keyring) {
   return new QrRecoveryService({
     env,
     keyring,
+    enableOfficialRecovery: env.ENABLE_OFFICIAL_QR_RECOVERY === "true",
     getElectionStatus: async () => {
       const scope = await requireElectionScope(env);
       const cfg = await getUnifiedConfig(env,{scope});
@@ -98,36 +98,35 @@ function buildQrService(env, keyring) {
       return {
         scope,
         isLive: isOpen,
+        gradeSessions: cfg.operational.gradeSessions,
         isMock: cfg.operational?.isMockElection === true,
         endTimeMs: cfg.schedule?.voting?.closesAtMs || null,
         graceMs: 360 * 60 * 1000
       };
     },
-    getCandidates: async () => {
-      const pub = await getPublishedCandidatesPayload(env).catch(() => null);
-      const candidateMap = pub?.candidates || {};
+    getCandidates: (snapshot) => {
+      const candidateMap = snapshot.payload;
       const candidateHashMap = {};
-      for (const pos of Object.keys(candidateMap)) {
-        candidateHashMap[pos] = {};
-        for (const cand of candidateMap[pos] || []) {
-          if (cand?.id) candidateHashMap[pos][hashCandidateId(env, cand.id)] = cand.id;
-        }
-      }
-      if (Object.keys(candidateMap).length === 0) {
-        const list = await firestoreList(env, "candidates").catch(() => []);
-        for (const c of list) {
-          const pos = String(c.position || "").toLowerCase();
-          if (!candidateMap[pos]) candidateMap[pos] = [];
-          candidateMap[pos].push({ ...c, id: c._docId });
-          if (!candidateHashMap[pos]) candidateHashMap[pos] = {};
-          candidateHashMap[pos][hashCandidateId(env, c._docId)] = c._docId;
+      for (const [position, options] of Object.entries(candidateMap)) {
+        candidateHashMap[position] = {};
+        for (const candidate of options) {
+          if (candidate?.id) {
+            candidateHashMap[position][candidate.hash || hashCandidateId(env, candidate.id)] = candidate.id;
+          }
         }
       }
       return { candidateMap, candidateHashMap };
     },
+    canRedeemQueueTicket: async (scope, credential) => {
+      if (scope.isQueue !== true) return true;
+      if (env.ENABLE_SCOPED_QUEUE !== "true") return false;
+      if (credential.queueBypass === true) return true;
+      const ticket = await readQueueStatus(env, { electionId: scope.electionId, grade: credential.grade, uid: credential.voterId });
+      return ticket.status === "active";
+    },
     getAllowedRepPos: getAllowedRepPositionForGrade,
     titleOf: getPositionTitle,
-    buildLedgerWrites: async ({ voterId, voterDoc, grade, selections, scope, mock }) => {
+    buildLedgerWrites: async ({ voterId, voterDoc, grade, selections, scope, mock, snapshot }) => {
       if (mock || !voterDoc._updateTime || !["PENDING", "HISTORICAL"].includes(participation(voterDoc, scope.electionId))) throw new QrError("INVALID_ELECTION");
       const control = await readElectionControl(env, scope);
       const canonicalSelections = stableStringify(selections);
@@ -147,11 +146,13 @@ function buildQrService(env, keyring) {
 
       const writes = [
         ...ballotControlGuards(env, scope, control),
+        candidatePointerGuard(env, snapshot),
         buildSetWrite(
           env,
           `votes/${receipt}`,
           {
             electionId: scope.electionId,
+            candidateVersion: snapshot.candidateVersion,
             selections,
             grade,
             submissionMode: "ASSISTED_QR_RECOVERY",
@@ -206,7 +207,7 @@ function buildQrService(env, keyring) {
       return { writes, led: { receipt, hash: currentHash, shardId, masked } };
     },
     sealReceipt: (obj) => sealJson(env, obj),
-    afterCommit: async ({ voterId, scope }) => {
+    afterCommit: async ({ voterId, scope, grade, commitTime }) => {
       const liveStatus = {
         electionId: scope.electionId,
         hasVoted: true,
@@ -215,11 +216,13 @@ function buildQrService(env, keyring) {
         votingStatus: "ASSISTED VOTED",
         updatedAt: coarseMillis()
       };
-      invalidate("dashboard:");
       invalidate("pubrec:");
       await Promise.all([
-        rtdbSet(env, `voterStatus/${voterId}`, liveStatus).catch(() => {}),
-        rtdbRemove(env, `activeSessions/${voterId}`).catch(() => {})
+        publishVoterProjection(env, voterId, commitTime, liveStatus).catch(() => {}),
+        rtdbRemove(env, `activeSessionsByElection/${scope.electionId}/${voterId}`).catch(() => {}),
+        scope.isQueue === true && env.ENABLE_SCOPED_QUEUE === "true"
+          ? mutateQueue(env, { electionId: scope.electionId, grade, uid: voterId, action: "release" }).catch(() => {})
+          : Promise.resolve()
       ]);
     }
   });
@@ -267,36 +270,51 @@ export function registerQrRoutes(app) {
 
   app.post("/recovery/credential", requireAuth, requireRole("voter"), verifyCSRF, async (c) => {
     c.header("Cache-Control", "no-store");
-    const ip = getClientIp(c);
-    if ((await checkRateLimitKV(c.env, `qr_cred:${ip}`, 15, 60)).limited) {
+    if (c.env.ENABLE_OFFICIAL_QR_RECOVERY !== "true") return c.json(errorBody("SERVER_UNAVAILABLE"), 503);
+    const u = c.get("user");
+    if ((await checkRateLimitKV(c.env, `qr_cred:${u.uid}`, 15, 60)).limited) {
       return c.json(errorBody("SERVER_UNAVAILABLE"), 429);
     }
     try {
-      const u = c.get("user");
-      const [voter, cfg] = await Promise.all([
-        firestoreGet(c.env, `voters/${u.uid}`),
-        getUnifiedConfig(c.env)
-      ]);
-      if (!voter) return c.json({ success: false, error: "Voter record not found." }, 409);
       const scope = await requireElectionScope(c.env);
-      if (!sessionMatchesElection(u, scope.electionId) || u.isMockElection === true) return c.json({error:"Election session changed.",code:"ELECTION_SESSION_CHANGED"},409);
-      if (cfg.electionId !== scope.electionId || !["PENDING", "HISTORICAL"].includes(participation(voter, scope.electionId))) return c.json({ success: false, error: "A ballot is already recorded for this voter." }, 409);
-      const isMock = cfg.operational?.isMockElection === true;
-      if (isMock || !ElectionMgmt.deriveElectionLifecycle(cfg, Date.now()).canVoteNow) {
-        return c.json({ success: false, error: "The election is not open." }, 409);
+      if (!sessionMatchesElection(u, scope.electionId) || u.isMockElection === true) {
+        return c.json({ error: "Election session changed.", code: "ELECTION_SESSION_CHANGED" }, 409);
+      }
+      const [voter, cfg, control] = await Promise.all([
+        firestoreGet(c.env, `voters/${u.uid}`),
+        getUnifiedConfig(c.env, { scope }),
+        readElectionControl(c.env, scope)
+      ]);
+      const authz = ElectionMgmt.authorizeBallotSubmission({
+        config: cfg,
+        voter: { exists: !!voter, grade: String(u.grade), hasVoted: !["PENDING", "HISTORICAL"].includes(participation(voter, scope.electionId)),
+          isTrap: voter?.isTrap === true, isMissed: voter?.isMissed === true && voter?.missedElectionId === scope.electionId },
+        session: { expiresAtMs: u.sessionExpiresAtMs, isMockElection: cfg.operational.isMockElection },
+        submissionMode: "OFFICIAL",
+        nowMs: Date.now()
+      });
+      if (!authz.allowed || control.mode !== "OPEN" || String(voter?.grade) !== String(u.grade)) {
+        return c.json(errorBody("INVALID_ELECTION"), 409);
+      }
+      if (cfg.operational.isQueue === true) {
+        if (c.env.ENABLE_SCOPED_QUEUE !== "true") return c.json(errorBody("SERVER_UNAVAILABLE"), 503);
+        if (!u.queueBypass) {
+          const ticket = await readQueueStatus(c.env, { electionId: scope.electionId, grade: u.grade, uid: u.uid });
+          if (ticket.status !== "active") return c.json(errorBody("INVALID_CREDENTIAL"), 403);
+        }
       }
       const keyring = getQrKeyring(c.env);
-      await keyring.ensureInitialized("system:auto");
       const service = buildQrService(c.env, keyring);
       const body = await c.req.json().catch(() => ({}));
       const out = await service.issueCredential({
-        voterId: u.uid,
+        voterId: u.uid, voter, scope, control, queueBypass: u.queueBypass === true,
         devicePubB64u: body?.devicePub,
-        isMock
+        candidateVersion: body?.candidateVersion
       });
       return c.json(Object.assign({ success: true }, out));
     } catch (e) {
-      if (e instanceof QrError) return c.json(errorBody(e.code), e.code === "SERVER_UNAVAILABLE" ? 503 : 400);
+      if (e instanceof QrError) return c.json(errorBody(e.code), e.code === "SERVER_UNAVAILABLE" || e.code === "STORAGE_FAILURE" ? 503 :
+        ["CREDENTIAL_CHANGED", "CANDIDATE_VERSION_CHANGED"].includes(e.code) ? 409 : 400);
       console.error("[QR] /recovery/credential error:", e?.message);
       return c.json(errorBody("SERVER_UNAVAILABLE"), 503);
     }
