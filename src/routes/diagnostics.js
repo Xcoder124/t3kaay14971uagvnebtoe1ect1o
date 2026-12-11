@@ -1,4 +1,4 @@
-import { memo } from "../lib/cache.js";
+import { getReadMeterSnapshot, isQuotaExhausted, markQuotaExhausted, memo } from "../lib/cache.js";
 import {
   firestoreAdd,
   firestoreCount,
@@ -13,7 +13,8 @@ import {
   createAlert,
   detectSystemHealth,
   dismissAlert,
-  getActiveAlerts
+  getActiveAlerts,
+  getAlertLogs
 } from "../lib/alerts.js";
 import { getClientIp, isAdminRequest, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 import { getUnifiedConfig } from "./settings.js";
@@ -104,6 +105,33 @@ async function queryCloudMonitoringMetric(token, projectId, filter, startTime, e
 }
 
 export function registerDiagnosticsRoutes(app) {
+  app.get("/api/system/quota-status", async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (isQuotaExhausted()) {
+      return c.json({
+        quotaExceeded: true,
+        code: "QUOTA_EXCEEDED",
+        error: "Database daily quota reached. Service will resume after the 4:00 PM PHT quota reset."
+      }, 503);
+    }
+    try {
+      await memo("health:quota_probe", 60_000, () => firestoreGet(c.env, "settings/electionStatus"), {
+        allowStaleOnEmergency: false
+      });
+      return c.json({ quotaExceeded: false });
+    } catch (err) {
+      if (err?.code === "QUOTA_EXCEEDED" || /quota\s*exceeded|resource_exhausted/i.test(String(err?.message || ""))) {
+        markQuotaExhausted(60_000);
+        return c.json({
+          quotaExceeded: true,
+          code: "QUOTA_EXCEEDED",
+          error: "Database daily quota reached. Service will resume after the 4:00 PM PHT quota reset."
+        }, 503);
+      }
+      return c.json({ quotaExceeded: false });
+    }
+  });
+
   app.get("/api/system/health", async (c) => {
     if (!(await isAdminRequest(c))) {
       return c.json({ status: "ok", runtime: "cloudflare-workers", time: new Date().toISOString() });
@@ -120,9 +148,8 @@ export function registerDiagnosticsRoutes(app) {
 
   app.get("/admin/alerts/logs", requireAuth, requireRole("admin"), async (c) => {
     const limit = Math.min(200, Math.max(1, parseInt(c.req.query("limit") || "50", 10) || 50));
-    const list = await firestoreList(c.env, "alert_logs");
-    list.sort((a, b) => toMillis(b.dismissedAtMs || b.loggedAt || b.createdAt) - toMillis(a.dismissedAtMs || a.loggedAt || a.createdAt));
-    return c.json(list.slice(0, limit).map((a) => ({ ...a, id: a._docId })));
+    const bypass = c.req.query("refresh") === "1";
+    return c.json(await getAlertLogs(c.env, limit, { bypassCache: bypass }));
   });
 
   app.get("/admin/alerts/status", requireAuth, requireRole("admin"), async (c) => {
@@ -229,7 +256,7 @@ export function registerDiagnosticsRoutes(app) {
     const t0 = Date.now();
     const [config, fsProbe, rtdbSessions, cfStatus] = await Promise.all([
       getUnifiedConfig(c.env).catch(() => ({ operational: {} })),
-      firestoreGet(c.env, "settings/election_config").then(() => ({ ok: true, ms: Date.now() - t0 })).catch(() => ({ ok: false, ms: Date.now() - t0 })),
+      memo("health:fs_probe", 60_000, () => firestoreGet(c.env, "settings/electionStatus").then(() => ({ ok: true, ms: Date.now() - t0 })).catch(() => ({ ok: false, ms: Date.now() - t0 }))),
       rtdbGet(c.env, "activeSessions").catch(() => null),
       getCloudflareProviderStatus(c.env)
     ]);
@@ -268,7 +295,8 @@ export function registerDiagnosticsRoutes(app) {
       providers: {
         cloudflare: cfStatus,
         r2: { indicator: c.env.BACKUP_BUCKET ? "none" : "major", description: c.env.BACKUP_BUCKET ? "Bound" : "Unbound" }
-      }
+      },
+      readMeter: getReadMeterSnapshot()
     });
   });
 
@@ -292,9 +320,10 @@ export function registerDiagnosticsRoutes(app) {
       .sort((a, b) => b.avgMs - a.avgMs)
       .slice(0, 6);
 
+    const bypass = c.req.query("refresh") === "1";
     const [activeAlerts, alertLogs] = await Promise.all([
-      getActiveAlerts(c.env).catch(() => []),
-      firestoreList(c.env, "alert_logs").catch(() => [])
+      getActiveAlerts(c.env, { bypassCache: bypass }).catch(() => []),
+      getAlertLogs(c.env, 30, { bypassCache: bypass }).catch(() => [])
     ]);
 
     const notifications = [
@@ -322,8 +351,15 @@ export function registerDiagnosticsRoutes(app) {
     return c.json({
       api: { successRatePct, avgReplyMs, requestsLastHour: total, slowest },
       failed: failedRequests.slice(-25),
-      notifications
+      notifications,
+      readMeter: getReadMeterSnapshot(),
+      updatedAtMs: Date.now()
     });
+  });
+
+  app.get("/api/admin/read-meter", requireAuth, requireRole("admin"), (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(getReadMeterSnapshot());
   });
 
   app.get("/api/admin/firebase-usage", requireAuth, requireRole("admin"), async (c) => {

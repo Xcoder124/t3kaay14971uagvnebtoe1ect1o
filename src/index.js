@@ -12,7 +12,7 @@ import { registerAiRoutes } from "./routes/ai.js";
 import { registerDiagnosticsRoutes, recordWorkerTelemetry } from "./routes/diagnostics.js";
 import { registerWhitelistRoutes } from "./routes/whitelist.js";
 import { getQrKeyring, registerQrRoutes } from "./routes/qr.js";
-import { invalidate } from "./lib/cache.js";
+import { invalidate, runWithRouteContext } from "./lib/cache.js";
 import { getUnifiedConfig } from "./routes/settings.js";
 import {
   buildDeleteWrite,
@@ -63,7 +63,7 @@ app.use("*", async (c, next) => {
 
 app.use("*", async (c, next) => {
   const start = Date.now();
-  await next();
+  await runWithRouteContext(c.req.path, () => next());
   recordWorkerTelemetry(c.req.path, c.res?.status || 200, Date.now() - start);
 });
 
@@ -91,6 +91,13 @@ registerDiagnosticsRoutes(app);
 
 app.onError((err, c) => {
   console.error("[WORKER ERROR]", c.req.method, c.req.path, err?.message);
+  if (err?.code === "QUOTA_EXCEEDED" || /quota\s*exceeded|resource_exhausted/i.test(String(err?.message || ""))) {
+    return c.json({
+      error: "Database daily quota reached. Service will resume after the 4:00 PM PHT quota reset.",
+      code: "QUOTA_EXCEEDED",
+      quotaExceeded: true
+    }, 503);
+  }
   return c.json({ error: "Internal server error" }, 500);
 });
 

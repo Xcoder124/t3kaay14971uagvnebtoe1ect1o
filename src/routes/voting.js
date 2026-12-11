@@ -30,7 +30,7 @@ import {
 } from "../lib/crypto.js";
 import * as ElectionMgmt from "../lib/election-management.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
-import { r2PutJson } from "../lib/r2.js";
+import { r2GetJson, r2PutJson } from "../lib/r2.js";
 import { invalidate, memo } from "../lib/cache.js";
 import { deleteAllRecovery, getRecovery, putRecovery } from "../lib/recovery-store.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
@@ -410,17 +410,29 @@ export function registerVotingRoutes(app) {
     if (unifiedConfig.operational.isQueue === true) {
       postTasks.push(releaseQueueSlot(c.env, hashedLVN, grade));
     }
+    invalidate("dashboard:");
+    invalidate("pubrec:");
     c.executionCtx.waitUntil(Promise.all(postTasks));
 
     return c.json({ success: true, receipt, hash: currentHash, shardId, replayed: false });
   });
 
   app.get("/dashboard", async (c) => {
-    const [aggDoc, unified] = await Promise.all([
-      firestoreGet(c.env, "aggregates/dashboard"),
+    const fastMode = c.req.query("fast") === "1";
+    const [dashboard, unified] = await Promise.all([
+      fastMode
+        ? memo("dashboard:fast", 5_000, async () => {
+            const snap = await r2GetJson(c.env, "public/results_public.json").catch(() => null);
+            if (snap) return snap;
+            const aggDoc = await firestoreGet(c.env, "aggregates/dashboard");
+            return aggDoc || (await rebuildAggregates(c.env));
+          })
+        : memo("dashboard:main", 10_000, async () => {
+            const aggDoc = await firestoreGet(c.env, "aggregates/dashboard");
+            return aggDoc || (await rebuildAggregates(c.env));
+          }),
       getUnifiedConfig(c.env)
     ]);
-    const dashboard = aggDoc || (await rebuildAggregates(c.env));
     if (dashboard && dashboard.stats && !Number(dashboard.stats.total)) {
       const liveTotal = await firestoreCount(c.env, "voters").catch(() => 0);
       if (liveTotal > 0) dashboard.stats.total = liveTotal;
@@ -479,13 +491,17 @@ export function registerVotingRoutes(app) {
       };
     });
 
-    const last = !cursor ? await memo("last_integrity", 60_000, () => firestoreGet(c.env, "_meta/last_integrity").catch(() => null)) : null;
+    const [last, totalVerified] = await Promise.all([
+      !cursor ? memo("last_integrity", 60_000, () => firestoreGet(c.env, "_meta/last_integrity").catch(() => null)) : Promise.resolve(null),
+      !cursor ? memo("pubrec:count", 30_000, () => firestoreCount(c.env, "votes").catch(() => null)) : Promise.resolve(null)
+    ]);
     const chainInfo = last ? { valid: last.chainValid === true, totalVotes: last.verifiedCount } : null;
     c.header("Cache-Control", "no-store");
     return c.json({
       receipts,
       pageSize: receipts.length,
-      nextCursor: lastTimestamp,
+      ...(totalVerified != null ? { totalVerified } : {}),
+      nextCursor: receipts.length === limit ? lastTimestamp : null,
       chainValid: chainInfo ? chainInfo.valid : undefined,
       pageVerified: chainInfo ? chainInfo.totalVotes : undefined,
       verificationScope: chainInfo ? "last_integrity_check" : undefined,

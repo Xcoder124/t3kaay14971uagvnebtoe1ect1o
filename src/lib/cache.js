@@ -1,9 +1,94 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 // Per-isolate memory helpers: free, zero-KV, zero-Firestore.
 // Isolates are not shared, so everything here is "best effort, short TTL".
 // Anything that MUST be globally exact (ballot atomicity, admin revocation) stays in Firestore.
 
+const DAILY_QUOTA_DEFAULT = 50000;
+const PHT_RESET_OFFSET_MS = 8 * 3600 * 1000; // 4:00 PM PHT == 08:00 UTC
+
 const store = new Map();
+const inFlight = new Map();
 const MAX_ENTRIES = 2000;
+const routeStorage = new AsyncLocalStorage();
+
+let meterDayKey = getQuotaDayKey(Date.now());
+let totalReadsToday = 0;
+const readsByRoute = new Map();
+let quotaExhaustedUntilMs = 0;
+
+function getQuotaDayKey(nowMs = Date.now()) {
+  return Math.floor((nowMs - PHT_RESET_OFFSET_MS) / 86400_000);
+}
+
+function ensureCurrentDay() {
+  const key = getQuotaDayKey(Date.now());
+  if (key !== meterDayKey) {
+    meterDayKey = key;
+    totalReadsToday = 0;
+    readsByRoute.clear();
+  }
+}
+
+export function runWithRouteContext(route, fn) {
+  return routeStorage.run(route || "_unknown", fn);
+}
+
+export function recordFirestoreRead(count = 1, explicitRoute = null) {
+  const n = Number(count) || 0;
+  if (n <= 0) return;
+  ensureCurrentDay();
+  totalReadsToday += n;
+  const route = explicitRoute || routeStorage.getStore() || "_background";
+  readsByRoute.set(route, (readsByRoute.get(route) || 0) + n);
+}
+
+export function markQuotaExhausted(ttlMs = 60_000) {
+  quotaExhaustedUntilMs = Math.max(quotaExhaustedUntilMs, Date.now() + ttlMs);
+}
+
+export function isQuotaExhausted() {
+  return Date.now() < quotaExhaustedUntilMs;
+}
+
+export function getBudgetMode(dailyQuota = DAILY_QUOTA_DEFAULT) {
+  ensureCurrentDay();
+  const quota = Math.max(1, Number(dailyQuota) || DAILY_QUOTA_DEFAULT);
+  const pct = (totalReadsToday / quota) * 100;
+  let mode = "normal";
+  if (pct >= 95) mode = "emergency";
+  else if (pct >= 80) mode = "conserve";
+  else if (pct >= 60) mode = "elevated";
+
+  const nextResetMs = (meterDayKey + 1) * 86400_000 + PHT_RESET_OFFSET_MS;
+  return {
+    mode,
+    totalReads: totalReadsToday,
+    dailyQuota: quota,
+    pct: Math.round(pct * 100) / 100,
+    nextResetAt: new Date(nextResetMs).toISOString()
+  };
+}
+
+export function getReadMeterSnapshot(dailyQuota = DAILY_QUOTA_DEFAULT) {
+  const budget = getBudgetMode(dailyQuota);
+  const routes = Array.from(readsByRoute.entries())
+    .map(([route, reads]) => ({ route, reads }))
+    .sort((a, b) => b.reads - a.reads);
+  return {
+    ...budget,
+    quotaExhausted: isQuotaExhausted(),
+    routes,
+    cacheKeys: store.size
+  };
+}
+
+function getTtlMultiplier(mode) {
+  if (mode === "emergency") return 8;
+  if (mode === "conserve") return 4;
+  if (mode === "elevated") return 2;
+  return 1;
+}
 
 function sweep(now) {
   if (store.size < MAX_ENTRIES) return;
@@ -11,20 +96,71 @@ function sweep(now) {
   if (store.size >= MAX_ENTRIES) store.clear();
 }
 
-/** Return cached value for `key` or compute it. Stores resolved values (never cross-request Promises). */
-export async function memo(key, ttlMs, fn) {
+/**
+ * Single-flight isolate-memory cache.
+ * Stores resolved values only (never cross-request Promises).
+ */
+export async function memo(key, ttlMs, fn, options = {}) {
+  const {
+    bypass = false,
+    allowStaleOnEmergency = true,
+    scaleWithBudget = true,
+    dailyQuota = DAILY_QUOTA_DEFAULT
+  } = options;
+
   const now = Date.now();
+  const budget = getBudgetMode(dailyQuota);
+  const effectiveTtl = scaleWithBudget ? ttlMs * getTtlMultiplier(budget.mode) : ttlMs;
   const hit = store.get(key);
-  if (hit && hit.exp > now) return hit.val;
+
+  if (!bypass && hit) {
+    if (hit.exp > now) return hit.val;
+    if (allowStaleOnEmergency && budget.mode === "emergency") return hit.val;
+  }
+
+  if (!bypass && inFlight.has(key)) {
+    return inFlight.get(key);
+  }
+
   sweep(now);
-  const val = await fn();
-  store.set(key, { exp: Date.now() + ttlMs, val });
-  return val;
+  const p = (async () => {
+    try {
+      const val = await fn();
+      const storedAt = Date.now();
+      store.set(key, { exp: storedAt + effectiveTtl, storedAt, val });
+      return val;
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+
+  if (!bypass) inFlight.set(key, p);
+  return p;
+}
+
+export function getCacheMeta(key) {
+  const hit = store.get(key);
+  if (!hit) return { cached: false, ageMs: null, storedAt: null };
+  const storedAt = hit.storedAt || null;
+  return {
+    cached: true,
+    ageMs: storedAt ? Math.max(0, Date.now() - storedAt) : 0,
+    storedAt
+  };
+}
+
+export function setCacheValue(key, val, ttlMs) {
+  const now = Date.now();
+  sweep(now);
+  store.set(key, { exp: now + ttlMs, storedAt: now, val });
 }
 
 /** Drop cached entries whose key starts with `prefix` (or everything when omitted). */
 export function invalidate(prefix = "") {
-  if (!prefix) return store.clear();
+  if (!prefix) {
+    store.clear();
+    return;
+  }
   for (const k of store.keys()) if (k.startsWith(prefix)) store.delete(k);
 }
 
