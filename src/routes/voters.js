@@ -1,3 +1,4 @@
+import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { scopedLoginVoter } from "../lib/election-baseline.js";
 import { rosterIdentity, rosterMatches, rosterCacheKey } from "../lib/versioned-projection.js";
 import { controlGuard } from "../lib/election-control.js";
@@ -127,24 +128,6 @@ export async function getOrGenerateCode(env, type, key) {
   return null;
 }
 
-async function joinQueue(env, userId, grade) {
-  const gradeKey = `sessionG${grade}`;
-  const existing = await rtdbGet(env, `queue/${gradeKey}/users/${userId}`).catch(() => null);
-  if (existing && (existing.status === "done" || existing.position)) return existing;
-
-  const position = await rtdbTransaction(env, `queue/${gradeKey}/lastPosition`, (curr) => (Number(curr) || 0) + 1);
-  let servingUpTo = await rtdbGet(env, `queue/${gradeKey}/servingUpTo`).catch(() => null);
-  if (!servingUpTo || Number(servingUpTo) < QUEUE_MAX_ACTIVE) {
-    servingUpTo = await rtdbTransaction(env, `queue/${gradeKey}/servingUpTo`, (curr) =>
-      Math.max(Number(curr) || 0, QUEUE_MAX_ACTIVE)
-    );
-  }
-  const status = position <= Number(servingUpTo) ? "active" : "waiting";
-  const payload = { position, status, joinedAt: Date.now(), grade };
-  await rtdbSet(env, `queue/${gradeKey}/users/${userId}`, payload);
-  return payload;
-}
-
 function verifySubmitToken(env, token, jti) {
   if (!token || !jti) return false;
   const now = Math.floor(Date.now() / (10 * 60 * 1000));
@@ -255,11 +238,12 @@ export function registerVoterRoutes(app) {
 
     const nowMs = Date.now();
     const isQueue = unifiedConfig.operational.isQueue === true;
+    if (isQueue && c.env.ENABLE_SCOPED_QUEUE !== "true") return c.json({error:"Queue activation has not been validated.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},503);
     const loginAuth = ElectionMgmt.authorizeVoterLogin({ config: unifiedConfig, voter: { exists: true, ...loginVoter }, nowMs });
     if (!loginAuth.allowed) {
       if (loginAuth.code === "ALREADY_VOTED") {
         if (isQueue && (voter.grade || unifiedConfig.operational.activeGrade)) {
-          await rtdbRemove(c.env, `queue/sessionG${voter.grade || unifiedConfig.operational.activeGrade}/users/${hashedLVN}`).catch(() => {});
+          await mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade || unifiedConfig.operational.activeGrade,uid:hashedLVN,action:"release"}).catch(() => {});
         }
         await logSecurityEvent(c, "DUPLICATE_VOTE_ATTEMPT", { hashedLVN });
       }
@@ -267,9 +251,6 @@ export function registerVoterRoutes(app) {
     }
 
     const hasQueueBypassDevice = !!(assistedSession?.data?.queueBypass === true);
-    if (isQueue && !hasQueueBypassDevice) {
-      await joinQueue(c.env, hashedLVN, voter.grade || unifiedConfig.operational.activeGrade);
-    }
 
     if (!deviceLvns.includes(hashedLVN)) {
       await rtdbSet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}/${hashedLVN}`, nowMs).catch(() => {});
@@ -285,6 +266,17 @@ export function registerVoterRoutes(app) {
       }
       sessionStartedAtMs = Number(existingSession.startedAt) || nowMs;
       sessionExpiresAtMs = Number(existingSession.sessionExpiresAtMs);
+    }
+    if (isQueue && !hasQueueBypassDevice) {
+      try {
+        const queue = await mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade,uid:hashedLVN,action:"join",expiresAtMs:sessionExpiresAtMs});
+        const ticket = queue?.users?.[hashedLVN];
+        if (!ticket || !["waiting","active"].includes(ticket.status)) return c.json({error:"Queue ticket unavailable.",code:"QUEUE_NOT_ADMITTED"},409);
+        sessionExpiresAtMs = Math.min(sessionExpiresAtMs,ticket.expiresAtMs);
+      } catch (err) {
+        if (["QUEUE_SESSION_EXPIRED","QUEUE_TICKET_TERMINAL"].includes(err?.message)) return c.json({error:"Your queue session has ended.",code:"SESSION_EXPIRED"},403);
+        return c.json({error:"Queue temporarily unavailable. Please try again.",code:"QUEUE_UNAVAILABLE"},503);
+      }
     }
     await rtdbSet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`, { electionId: unifiedConfig.electionId, startedAt: sessionStartedAtMs, lastSeenAt: nowMs, sessionExpiresAtMs });
 
@@ -319,6 +311,16 @@ export function registerVoterRoutes(app) {
       assistedDeviceSharedPcLimit: hasQueueBypassDevice && ad.applyToOtherPcDevicesOnSameIp === true ? getSharedPcDeviceLimit(ad) : null,
       ...(isQueue && !hasQueueBypassDevice ? { queueKey: hashedLVN } : {})
     });
+  });
+
+  app.get("/voter/queue-status", requireAuth, requireRole("voter"), async (c) => {
+    const u=c.get("user"); const scope=await requireElectionScope(c.env);
+    c.header("Cache-Control","no-store");
+    if(u.electionId!==scope.electionId||u.isMockElection===true)return c.json({code:"ELECTION_SESSION_CHANGED"},409);
+    if(scope.isQueue!==true)return c.json({electionId:scope.electionId,status:"disabled"});
+    if(c.env.ENABLE_SCOPED_QUEUE!=="true")return c.json({code:"ELECTION_QUEUE_SCOPE_REQUIRED"},503);
+    if(!Number.isFinite(u.sessionExpiresAtMs)||u.sessionExpiresAtMs<=Date.now())return c.json({electionId:scope.electionId,status:"expired"});
+    return c.json(await readQueueStatus(c.env,{electionId:scope.electionId,grade:u.grade,uid:u.uid}));
   });
 
   app.get("/admin/voters", requireAuth, requireRole("admin"), async (c) => {
