@@ -1,3 +1,4 @@
+import { participationView } from "../lib/participation-view.js";
 import { participation } from "../lib/participation.js";
 import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
 import crypto from "node:crypto";
@@ -11,6 +12,7 @@ import {
   firestoreCommit,
   firestoreDelete,
   firestoreGet,
+  firestoreGetAll,
   firestoreList,
   firestoreRunQuery,
   firestoreSet,
@@ -60,6 +62,7 @@ function toCompactRosterEntry(v) {
     section: v.section || "",
     codeHash: v.codeHash || null,
     hasVoted: v.hasVoted === true,
+    votedElectionId: v.votedElectionId || null,
     integrityStatus: v.integrityStatus || null,
     votingStatus: v.votingStatus || null,
     addedAt: v.addedAt || null
@@ -308,10 +311,8 @@ export function registerVoterRoutes(app) {
 
   app.get("/admin/voters", requireAuth, requireRole("admin"), async (c) => {
     const bypass = c.req.query("refresh") === "1";
-    const [roster, liveStatus] = await Promise.all([
-      getVoterRoster(c.env, { bypassCache: bypass }),
-      rtdbGet(c.env, "voterStatus").catch(() => ({}))
-    ]);
+    const scope = await requireElectionScope(c.env);
+    const roster = await getVoterRoster(c.env, { bypassCache: bypass });
     const allVoters = roster.voters || [];
     const rosterMeta = getCacheMeta("voters:roster");
     const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
@@ -336,8 +337,12 @@ export function registerVoterRoutes(app) {
     const safePage = Math.min(page, totalPages);
     const slice = filtered.slice((safePage - 1) * limit, safePage * limit);
 
+    const fresh = await firestoreGetAll(c.env, slice.map(v => `voters/${v._docId}`));
+    const byId = new Map(fresh.filter(Boolean).map(v => [v._docId, v]));
+    const checkedScope = await requireElectionScope(c.env);
+    if (checkedScope._updateTime !== scope._updateTime) return c.json({error: "Election changed; refresh the list."}, 409);
     const voters = slice.map((v) => {
-      const s = liveStatus?.[v._docId] || {};
+      const status = participationView(byId.get(v._docId), scope.electionId);
       const last4 = v.lvnLast4 || (v.lvn ? String(v.lvn).slice(-4) : "????");
       return {
         id: v._docId,
@@ -346,10 +351,7 @@ export function registerVoterRoutes(app) {
         grade: v.grade || "",
         section: v.section || "",
         code: v.codeHash ? decryptAccessCode(c.env, v.codeHash) || "ERROR" : null,
-        hasVoted: s.hasVoted === true || v.hasVoted === true,
-        isMissed: s.isMissed === true,
-        integrityStatus: s.integrityStatus || v.integrityStatus || "PENDING",
-        votingStatus: s.votingStatus || v.votingStatus || (s.integrityStatus === "ASSISTED VOTED" ? "ASSISTED VOTED" : (s.hasVoted || v.hasVoted ? "VOTED" : "PENDING")),
+        ...status,
         addedAt: v.addedAt || null
       };
     });
@@ -357,6 +359,8 @@ export function registerVoterRoutes(app) {
     c.header("Cache-Control", "no-store");
     return c.json({
       voters,
+      electionId: scope.electionId,
+      statusCheckedAt: new Date().toISOString(),
       pagination: { page: safePage, limit, total, totalPages, hasNext: safePage < totalPages, hasPrev: safePage > 1 },
       cacheAge: roster.updatedAtMs ? new Date(roster.updatedAtMs).toISOString() : new Date().toISOString(),
       rosterUpdatedAtMs: roster.updatedAtMs || Date.now(),
@@ -383,23 +387,22 @@ export function registerVoterRoutes(app) {
   });
 
   app.get("/api/admin/voters/validation", requireAuth, requireRole("admin"), async (c) => {
-    const [roster, liveStatus] = await Promise.all([
-      getVoterRoster(c.env),
-      rtdbGet(c.env, "voterStatus").catch(() => ({}))
-    ]);
-    const voters = roster.voters || [];
+    const scope = await requireElectionScope(c.env);
+    const voters = (await firestoreList(c.env, "voters")).map(toCompactRosterEntry);
+    const checkedScope = await requireElectionScope(c.env);
+    if (checkedScope._updateTime !== scope._updateTime) return c.json({error: "Election changed; retry validation."}, 409);
     const norm = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
     const byName = new Map();
     const incomplete = [];
     const issueIds = new Set();
 
     for (const v of voters) {
-      const live = liveStatus?.[v._docId] || {};
-      const hasVoted = live.hasVoted === true || v.hasVoted === true;
+      const view = participationView(v, scope.electionId);
+      const {hasVoted, deletionProtected, participation: participationState} = view;
       const key = norm(v.name);
       if (key) {
         if (!byName.has(key)) byName.set(key, []);
-        byName.get(key).push({ ...v, hasVoted });
+        byName.get(key).push({ ...v, hasVoted, deletionProtected, participation: participationState });
       }
       const missing = [];
       if (!v.name || !String(v.name).trim()) missing.push("Missing name");
@@ -410,7 +413,7 @@ export function registerVoterRoutes(app) {
       if (!v.lvnLast4 || v.lvnLast4 === "????" || String(v.lvnLast4).length < 4) missing.push("Missing LVN");
       if (missing.length > 0) {
         issueIds.add(v._docId);
-        incomplete.push({ id: v._docId, name: v.name || "Unknown", lvnMasked: `••••${v.lvnLast4 || "????"}`, grade: v.grade || "", section: v.section || "", hasVoted, missing });
+        incomplete.push({ id: v._docId, name: v.name || "Unknown", lvnMasked: `••••${v.lvnLast4 || "????"}`, grade: v.grade || "", section: v.section || "", hasVoted, deletionProtected, participation: participationState, missing });
       }
     }
     const duplicates = [];
@@ -420,13 +423,14 @@ export function registerVoterRoutes(app) {
       duplicateGroups++;
       for (const v of group) {
         issueIds.add(v._docId);
-        duplicates.push({ id: v._docId, name: v.name || "Unknown", lvnMasked: `••••${v.lvnLast4 || "????"}`, grade: v.grade || "—", section: v.section || "—", hasVoted: v.hasVoted, match: `Exact Name (${group.length} records)` });
+        duplicates.push({ id: v._docId, name: v.name || "Unknown", lvnMasked: `••••${v.lvnLast4 || "????"}`, grade: v.grade || "—", section: v.section || "—", hasVoted: v.hasVoted, deletionProtected: v.deletionProtected, participation: v.participation, match: `Exact Name (${group.length} records)` });
       }
     }
     c.header("Cache-Control", "no-store");
     return c.json({
       success: true,
       checkedAt: new Date().toISOString(),
+      electionId: scope.electionId,
       summary: { recordsChecked: voters.length, issuesFound: issueIds.size, duplicateGroups, duplicateCount: duplicates.length, incompleteCount: incomplete.length },
       duplicates,
       incomplete
@@ -549,7 +553,9 @@ export function registerVoterRoutes(app) {
     if (v.hasVoted === true || live?.hasVoted === true) {
       return c.json({ error: "Cannot remove a voter that has already voted." }, 409);
     }
-    await Promise.all([firestoreDelete(c.env, `voters/${docId}`), rtdbRemove(c.env, `voterStatus/${docId}`).catch(() => {})]);
+    if (!v._updateTime) return c.json({error: "Voter version unavailable."}, 503);
+    await firestoreCommit(c.env, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
+    await rtdbRemove(c.env, `voterStatus/${docId}`).catch(() => {});
     invalidate("voters:roster");
     c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
     await logAdminAction(c, "VOTER_DELETE", { voterId: docId, voterName: v.name || "Unknown" });

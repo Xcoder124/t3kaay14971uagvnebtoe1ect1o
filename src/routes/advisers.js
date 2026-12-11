@@ -1,5 +1,6 @@
-import { firestoreAdd, firestoreDelete, firestoreList, rtdbGet } from "../lib/firebase.js";
-import { getVoterRoster } from "./voters.js";
+import { firestoreAdd, firestoreDelete, firestoreList } from "../lib/firebase.js";
+import { requireElectionScope } from "../lib/election-scope.js";
+import { participationView } from "../lib/participation-view.js";
 import { sanitizeInput } from "../lib/crypto.js";
 import { logAdminAction, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 
@@ -11,26 +12,32 @@ function normalizeClassroomKey(grade, section) {
 
 export function registerAdviserRoutes(app) {
   app.get("/admin/advisers", requireAuth, requireRole("admin"), async (c) => {
-    const [advisersRaw, voters, liveStatus] = await Promise.all([
+    const scope = await requireElectionScope(c.env);
+    const [advisersRaw, voters] = await Promise.all([
       firestoreList(c.env, "room_advisers"),
-      getVoterRoster(c.env).then((r) => r.voters || []),
-      rtdbGet(c.env, "voterStatus").catch(() => ({}))
+      firestoreList(c.env, "voters")
     ]);
+    const checkedScope = await requireElectionScope(c.env);
+    if (checkedScope._updateTime !== scope._updateTime) return c.json({error: "Election changed; refresh classrooms."}, 409);
     const stats = Object.create(null);
     for (const v of voters) {
       const k = normalizeClassroomKey(v.grade, v.section);
-      if (!stats[k]) stats[k] = { students: 0, voted: 0 };
-      stats[k].students += 1;
-      const live = liveStatus?.[v._docId] || {};
-      if (live.hasVoted === true || v.hasVoted === true) stats[k].voted += 1;
+      if (!stats[k]) stats[k] = { students: 0, voted: 0, unclassified: 0, historical: 0 };
+      const st = stats[k];
+      st.students++;
+      const view = participationView(v, scope.electionId);
+      if (view.hasVoted === true) st.voted++;
+      if (view.hasVoted === null) st.unclassified++;
+      if (view.participation === 'HISTORICAL') st.historical++;
     }
     const advisers = advisersRaw
       .map((d) => {
-        const st = stats[normalizeClassroomKey(d.grade, d.section)] || { students: 0, voted: 0 };
-        return { id: d._docId, name: d.name || "", grade: d.grade || "", section: d.section || "", students: st.students, status: st.voted > 0 ? "ACTIVE" : "INACTIVE" };
+        const st = stats[normalizeClassroomKey(d.grade, d.section)] || { students: 0, voted: 0, unclassified: 0, historical: 0 };
+        return { id: d._docId, name: d.name || "", grade: d.grade || "", section: d.section || "", ...st, status: st.unclassified > 0 ? "REVIEW REQUIRED" : st.voted > 0 ? "ACTIVE" : "INACTIVE" };
       })
       .sort((a, b) => a.grade.localeCompare(b.grade) || a.section.localeCompare(b.section) || a.name.localeCompare(b.name));
-    return c.json({ advisers });
+    c.header("Cache-Control", "no-store");
+    return c.json({ advisers, electionId: scope.electionId, statusCheckedAt: new Date().toISOString() });
   });
 
   app.post("/admin/advisers", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
