@@ -2,6 +2,19 @@
 
 Use the Worker rooted at `src/index.js`, the admin workspace at `/admin1` and the voting shell at `/vote` or `/vote1`. The backend archive includes the frontend under `frontend/` so the GitHub Actions workflow has the same files used in Chromium tests.
 
+## First election on an empty database
+
+Sign in to `/admin1` with an authorized Firebase Auth Super Admin account.
+Select **Begin setup**, complete the institution profile, and select **Save and continue**.
+The Worker then assigns the election ID and creates the election, its setup control and
+profile in one commit. The wizard continues with election configuration. Voting stays
+closed until the election is configured and explicitly opened.
+
+If the Worker reports existing election evidence, inspect the remaining records before
+retrying setup. Keep the existing election and use the established recovery or rotation
+procedure when appropriate. The QR key epoch shown in QR key management identifies
+key rotation independently of the election ID.
+
 ## Verification from the extracted backend archive
 
 ```sh

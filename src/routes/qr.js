@@ -415,6 +415,9 @@ export function registerQrRoutes(app) {
   app.get("/admin/qr-keys", requireAuth, requireSuperAdmin, async (c) => {
     c.header("Cache-Control", "no-store");
     try {
+      if (!await firestoreGet(c.env, "settings/electionStatus")) {
+        return c.json({ success: false, code: "FIRST_SETUP_REQUIRED", error: "Complete the first election setup before loading QR keys." }, 409);
+      }
       const keyring = getQrKeyring(c.env);
       await keyring.ensureInitialized("system:auto");
       const [settings, keys, events] = await Promise.all([

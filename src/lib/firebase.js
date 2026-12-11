@@ -368,8 +368,9 @@ async function batchGet(env, paths, readTime) {
 }
 
 // Obtain a server-assigned point-in-time snapshot from a single batchGet.
-export async function firestoreSnapshotAnchor(env, docPath) {
+export async function firestoreSnapshotAnchor(env, docPath, { allowMissing = false } = {}) {
   const [row] = await batchGet(env, [docPath]);
+  if (allowMissing && row.missing === firestoreDocName(env, docPath)) return { document: null, readTime: normalizeSnapshotTime(row.readTime) };
   if (row.found?.name !== firestoreDocName(env, docPath)) throw new Error("Snapshot anchor unavailable");
   return { document: fromFirestoreDoc(row.found), readTime: normalizeSnapshotTime(row.readTime) };
 }

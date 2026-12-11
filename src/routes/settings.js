@@ -1,7 +1,7 @@
 import {runLegacyArchiveAction,LegacyArchiveError} from "../lib/legacy-test-archive.js";
-import { startElectionBaseline, BaselineError } from "../lib/election-baseline.js";
+import { newElectionId, startElectionBaseline, BaselineError } from "../lib/election-baseline.js";
 import { publishLifecycleProjection } from "../lib/versioned-projection.js";
-import { requireElectionScope } from "../lib/election-scope.js";
+import { validElectionId, requireElectionScope } from "../lib/election-scope.js";
 import { readElectionControl, buildLifecycleCommit, buildControlInitialization, commitAdministrativeMutation } from "../lib/election-control.js";
 import { requireSuperAdmin, requireSuperReauth } from "../middleware/auth.js";
 import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
@@ -70,8 +70,19 @@ export function registerSettingsRoutes(app) {
   });
 
   app.get("/settings", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const scope = await firestoreGet(c.env, "settings/electionStatus");
+    if (scope === null) return c.json({
+      setupRequired: true, electionId: null, configVersion: null, serverTimeMs: Date.now(),
+      isLive: false, isPaused: false, isQueue: false, isMockElection: false,
+      schedule: { registration: {}, voting: {} },
+      lifecycle: { state: "UNCONFIGURED", scheduleStatus: "UNCONFIGURED", canVoteNow: false, canRegisterNow: false }
+    });
+    if (!validElectionId(scope.electionId) || !scope._updateTime) {
+      return c.json({ code: "ELECTION_SCOPE_INVALID", error: "The existing election configuration requires review." }, 409);
+    }
     const [unified, strictProtocols] = await Promise.all([
-      getUnifiedConfig(c.env),
+      getUnifiedConfig(c.env, { scope }),
       getStrictProtocolSettings(c.env)
     ]);
     const nowMs = Date.now();
@@ -124,6 +135,65 @@ export function registerSettingsRoutes(app) {
     const doc = await firestoreGet(c.env, "settings/institutionProfile");
     c.header("Cache-Control", "no-store");
     return c.json({ success: true, ...(doc || {}) });
+  });
+
+  app.post("/admin/election/first-setup", requireAuth, requireSuperAdmin, verifyCSRF, async (c) => {
+    const user = c.get("user");
+    if (user.roleExpiresAt && Date.now() >= Number(user.roleExpiresAt)) {
+      return c.json({ error: "Administrator access has expired." }, 403);
+    }
+    const body = await c.req.json().catch(() => null);
+    const profile = Object.fromEntries(["schoolName", "orgName", "adminName", "adminTitle", "adminEmail"].map(key =>
+      [key, typeof body?.profile?.[key] === "string" ? sanitizeInput(body.profile[key]).trim() : ""]));
+    if (profile.schoolName.length < 3 || profile.orgName.length < 3 || profile.adminName.length < 2 ||
+        Object.values(profile).some(value => value.length > 254) ||
+        (profile.adminEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.adminEmail))) {
+      return c.json({ error: "Enter valid institution, organization and administrator details." }, 400);
+    }
+    if (await firestoreGet(c.env, "settings/electionStatus")) {
+      return c.json({ code: "FIRST_SETUP_ALREADY_STARTED", error: "An election already exists. Refresh to resume setup." }, 409);
+    }
+    const protectedCollections = ["votes", "_meta", "election_controls", "election_baseline_archives", "published_results"];
+    const [residualEvidence, profileDoc] = await Promise.all([
+      Promise.all(protectedCollections.map(name => firestoreRunQuery(c.env, name, { limit: 1 }))),
+      firestoreGet(c.env, "settings/institutionProfile")
+    ]);
+    if (residualEvidence.some(rows => rows.length) || profileDoc) {
+      return c.json({ code: "FIRST_SETUP_EXISTING_DATA", error: "The election configuration is missing but existing records require review." }, 409);
+    }
+
+    const electionId = newElectionId();
+    const actor = user.uid;
+    const now = Date.now();
+    const branding = body.branding && typeof body.branding === "object" ? body.branding : {};
+    const institutionProfile = {
+      profile: { ...profile, authorized: body.profile.authorized === true },
+      branding, organizations: [profile.orgName],
+      setupWizard: { electionId, step: "ELECTION_CONFIGURATION", _ts: now }
+    };
+    const create = (path, data) => buildSetWrite(c.env, path, data, { merge: false, currentDocument: { exists: false } });
+    try {
+      await firestoreCommit(c.env, [
+        create("settings/electionStatus", {
+          electionId, configVersion: 1, timezone: "Asia/Manila",
+          isLive: false, isPaused: false, isQueue: false, isMockElection: false,
+          gradeSessions: {}, votingTimeLimitMinutes: 15, schedule: { registration: {}, voting: {} },
+          createdAtMs: now, updatedBy: actor
+        }),
+        create(`election_controls/${electionId}`, { electionId, schemaVersion: 1, revision: 0, mode: "SETUP" }),
+        create("settings/institutionProfile", institutionProfile),
+        create("aggregates/dashboard", { electionId, stats: { total: 0, voted: 0, grades: {} }, leaderboard: {} }),
+        create(`admin_audit/first_setup_${electionId}`, { action: "FIRST_ELECTION_SETUP", electionId, adminId: actor, createdAtMs: now })
+      ]);
+    } catch (error) {
+      if (["FAILED_PRECONDITION", "ALREADY_EXISTS", "ABORTED"].includes(error?.status)) {
+        return c.json({ code: "FIRST_SETUP_CONFLICT", error: "Setup changed. Refresh before trying again." }, 409);
+      }
+      throw error;
+    }
+    invalidate();
+    await repairLifecycleProjection(c.env).catch(() => {});
+    return c.json({ success: true, electionId, institutionProfile }, 201);
   });
 
   app.post("/admin/settings/institution", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {

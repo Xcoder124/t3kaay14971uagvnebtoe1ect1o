@@ -133,8 +133,8 @@ export function selectPublishedResults({scope,control,readTime,publication}){
  return {...base,resultsHidden:false,resultsAvailable:true,scopeVerified:true,stats:publication.stats,leaderboard:publication.leaderboard,lastUpdated:new Date(publication.publishedAtMs).toISOString(),publicationVersion:publication.publicationVersion,publicationState:'PUBLISHED'};
 }
 export async function loadPublicResults(env){
- const {document:scope,readTime}=await firestoreSnapshotAnchor(env,'settings/electionStatus');
- if(!validElectionId(scope.electionId))return selectPublishedResults({scope,readTime});
+ const {document:scope,readTime}=await firestoreSnapshotAnchor(env,'settings/electionStatus',{allowMissing:true});
+ if(!validElectionId(scope?.electionId))return selectPublishedResults({scope,readTime});
  const control=await firestoreGet(env,`election_controls/${scope.electionId}`,{readTime});
  const publication=isResultClosed(scope,control,readTime)?await firestoreGet(env,publicPath(scope.electionId),{readTime}):null;
  return selectPublishedResults({scope,control,readTime,publication});

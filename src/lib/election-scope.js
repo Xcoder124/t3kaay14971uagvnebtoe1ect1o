@@ -2,6 +2,11 @@ import { firestoreGet, buildSetWrite } from './firebase.js';
 export const validElectionId = id => typeof id === 'string' && /^[A-Za-z0-9]{10}$/.test(id);
 export async function requireElectionScope(env) {
   const doc = await firestoreGet(env, 'settings/electionStatus');
+  if (doc === null) {
+    const error = new Error('First election setup is required.');
+    error.code = 'FIRST_SETUP_REQUIRED';
+    throw error;
+  }
   if (!validElectionId(doc?.electionId) || !doc?._updateTime) throw new Error('ELECTION_ID_UNAVAILABLE');
   return doc;
 }
