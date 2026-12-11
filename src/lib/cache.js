@@ -9,7 +9,7 @@ const DAILY_QUOTA_DEFAULT = 50000;
 const PHT_RESET_OFFSET_MS = 8 * 3600 * 1000; // 4:00 PM PHT == 08:00 UTC
 
 const store = new Map();
-const inFlight = new Map();
+
 const MAX_ENTRIES = 2000;
 const routeStorage = new AsyncLocalStorage();
 
@@ -32,7 +32,7 @@ function ensureCurrentDay() {
 }
 
 export function runWithRouteContext(route, fn) {
-  return routeStorage.run(route || "_unknown", fn);
+  return routeStorage.run({ route: route || "_unknown", inFlight: new Map() }, fn);
 }
 
 export function recordFirestoreRead(count = 1, explicitRoute = null) {
@@ -41,7 +41,7 @@ export function recordFirestoreRead(count = 1, explicitRoute = null) {
   ensureCurrentDay();
   totalReadsToday += n;
   recordEstimatedReads(n);
-  const route = explicitRoute || routeStorage.getStore() || "_background";
+  const route = explicitRoute || routeStorage.getStore()?.route || "_background";
   readsByRoute.set(route, (readsByRoute.get(route) || 0) + n);
 }
 
@@ -99,7 +99,7 @@ function sweep(now) {
 }
 
 /**
- * Single-flight isolate-memory cache.
+ * Isolate-memory value cache with request-local single-flight.
  * Stores resolved values only (never cross-request Promises).
  */
 export async function memo(key, ttlMs, fn, options = {}) {
@@ -120,24 +120,23 @@ export async function memo(key, ttlMs, fn, options = {}) {
     if (allowStaleOnEmergency && budget.mode === "emergency") return hit.val;
   }
 
-  if (!bypass && inFlight.has(key)) {
-    return inFlight.get(key);
-  }
+  const inFlight = routeStorage.getStore()?.inFlight;
+  if (!bypass && inFlight?.has(key)) return inFlight.get(key);
 
   sweep(now);
-  const p = (async () => {
-    try {
-      const val = await fn();
-      const storedAt = Date.now();
-      store.set(key, { exp: storedAt + effectiveTtl, storedAt, val });
-      return val;
-    } finally {
-      inFlight.delete(key);
-    }
-  })();
-
-  if (!bypass) inFlight.set(key, p);
-  return p;
+  // Only resolved values may cross invocation boundaries.
+  const p = Promise.resolve().then(async () => {
+    const val = await fn();
+    const storedAt = Date.now();
+    store.set(key, { exp: storedAt + effectiveTtl, storedAt, val });
+    return val;
+  });
+  if (!bypass && inFlight) inFlight.set(key, p);
+  try {
+    return await p;
+  } finally {
+    if (!bypass && inFlight?.get(key) === p) inFlight.delete(key);
+  }
 }
 
 export function getCacheMeta(key) {
