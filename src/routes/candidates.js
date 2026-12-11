@@ -1,3 +1,5 @@
+import { publishBoundCandidateSnapshot } from "../lib/candidate-snapshot.js";
+import { requireElectionScope } from "../lib/election-scope.js";
 import { firestoreGet, firestoreList, firestoreSet, rtdbGet } from "../lib/firebase.js";
 import { hashCandidateId, sanitizeInput } from "../lib/crypto.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
@@ -180,14 +182,14 @@ export function registerCandidateRoutes(app) {
     if (rtdbStatus?.isLive === true && body.allowWhileLive !== true) {
       return c.json({ error: "Candidates are locked while the election is live. Send allowWhileLive:true to override." }, 409);
     }
+    const scope = await requireElectionScope(c.env);
     const docs = await firestoreList(c.env, "candidates");
     const payload = Object.fromEntries(ALL_POSITIONS.map((p) => [p, []]));
     for (const d of docs) if (payload[d._docId]) payload[d._docId] = d.options || [];
     const lastUpdated = new Date().toISOString();
-    const snapshot = { payload, lastUpdated };
+    const snapshot = await publishBoundCandidateSnapshot(c.env, payload, lastUpdated, scope);
 
     await Promise.all([
-      firestoreSet(c.env, "app_config/candidates_static", snapshot),
       r2PutJson(c.env, "public/candidates_static.json", snapshot),
       c.env.EBOTO_CACHE ? c.env.EBOTO_CACHE.put("candidates_static", JSON.stringify(snapshot), { expirationTtl: 3600 }) : Promise.resolve()
     ]);

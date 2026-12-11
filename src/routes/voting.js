@@ -1,3 +1,6 @@
+import { verifyChainCompleteness } from "../lib/chain-completeness.js";
+import { isBoundCandidateSnapshot, candidatePointerGuard } from "../lib/candidate-snapshot.js";
+import { loadChainSnapshot, loadReconciliationSnapshot, reconcileSnapshot } from "../lib/reconciliation.js";
 import { participation } from "../lib/participation.js";
 import { requireElectionScope, electionScopeGuard, classifyBallots } from "../lib/election-scope.js";
 import crypto from "node:crypto";
@@ -80,8 +83,7 @@ async function releaseQueueSlot(env, userId, grade) {
   ]);
 }
 
-async function validateSelections(env, selections, grade) {
-  const staticDoc = await getPublishedCandidatesPayload(env);
+async function validateSelections(env, selections, grade, staticDoc) {
   const candidateMap = staticDoc?.payload || {};
   if (Object.keys(candidateMap).length === 0) {
     throw new Error("Candidate cache unavailable");
@@ -333,9 +335,11 @@ export function registerVotingRoutes(app) {
     });
     if (!preAuth.allowed) return c.json({ error: preAuth.error, code: preAuth.code }, preAuth.status);
 
+    const candidateSnapshot = await firestoreGet(c.env, "app_config/candidates_static");
+    if (!isBoundCandidateSnapshot(candidateSnapshot, scope.electionId) || !candidateSnapshot._updateTime) return c.json({ error: "Publish candidates for this election before voting.", code: "CANDIDATE_SCOPE_UNVERIFIED" }, 409);
     let validatedSelections;
     try {
-      validatedSelections = await validateSelections(c.env, selections, grade);
+      validatedSelections = await validateSelections(c.env, selections, grade, candidateSnapshot);
     } catch (err) {
       return c.json({ error: err.message }, 400);
     }
@@ -379,6 +383,7 @@ export function registerVotingRoutes(app) {
     try {
       await firestoreCommit(c.env, [
         electionScopeGuard(c.env, scope),
+        candidatePointerGuard(c.env, candidateSnapshot),
         buildSetWrite(
           c.env,
           `voters/${hashedLVN}`,
@@ -388,7 +393,7 @@ export function registerVotingRoutes(app) {
         buildSetWrite(
           c.env,
           `votes/${receipt}`,
-          { electionId: scope.electionId, selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
+          { electionId: scope.electionId, candidateVersion: candidateSnapshot.candidateVersion, selections: validatedSelections, grade, createdAtMs: nowMs, receipt, shardId, hash: currentHash, prevHash, sequence },
           { merge: false, currentDocument: { exists: false } }
         ),
         buildSetWrite(
@@ -505,21 +510,14 @@ export function registerVotingRoutes(app) {
       };
     });
 
-    const [last, totalVerified] = await Promise.all([
-      !cursor ? memo("last_integrity", 60_000, () => firestoreGet(c.env, "_meta/last_integrity").catch(() => null)) : Promise.resolve(null),
-      !cursor ? memo("pubrec:count", 30_000, () => firestoreCount(c.env, "votes").catch(() => null)) : Promise.resolve(null)
-    ]);
-    const chainInfo = last ? { valid: last.chainValid === true, totalVotes: last.verifiedCount } : null;
+    const totalRecords = !cursor ? await memo("pubrec:count", 30_000, () => firestoreCount(c.env, "votes").catch(() => null)) : null;
+    // No public chain certification from a historical or differently scoped summary.
     c.header("Cache-Control", "no-store");
     return c.json({
       receipts,
       pageSize: receipts.length,
-      ...(totalVerified != null ? { totalVerified } : {}),
+      ...(totalRecords != null ? { totalRecords } : {}),
       nextCursor: receipts.length === limit ? lastTimestamp : null,
-      chainValid: chainInfo ? chainInfo.valid : undefined,
-      pageVerified: chainInfo ? chainInfo.totalVotes : undefined,
-      verificationScope: chainInfo ? "last_integrity_check" : undefined,
-      verifiedAt: last?.checkedAtMs ? new Date(last.checkedAtMs).toISOString() : undefined,
       pageIntegrity: crypto.createHash("sha256").update(JSON.stringify(receipts.map((r) => r.blockHash))).digest("hex")
     });
   });
@@ -562,75 +560,23 @@ export function registerVotingRoutes(app) {
   });
 
   app.get("/admin/verify-chain", requireAuth, requireRole("admin"), async (c) => {
-    const scope = await requireElectionScope(c.env);
-    const { current, historical, unclassified } = classifyBallots(await firestoreList(c.env, "votes"), scope.electionId);
-    return c.json({ ...verifyVotesArray(current), electionId: scope.electionId, historicalCount: historical.length, unclassifiedCount: unclassified.length, scopeComplete: unclassified.length === 0 });
+    c.header("Cache-Control", "no-store");
+    const snapshot = await loadChainSnapshot(c.env);
+    const chain = verifyChainCompleteness(snapshot);
+    return c.json({ ...chain, valid: chain.chainVerified, totalVotes: chain.currentCount, invalidCount: chain.issues.length, scopeComplete: chain.unclassifiedCount === 0, snapshotReadTime: snapshot.readTime });
   });
 
   app.post("/admin/integrity-check", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const scope = await requireElectionScope(c.env);
-    const [allVotes, votedVoters, aggDoc, allVotedVoters] = await Promise.all([
-      firestoreList(c.env, "votes"),
-      firestoreCount(c.env, "voters", [["hasVoted", "==", true], ["votedElectionId", "==", scope.electionId]]),
-      firestoreGet(c.env, "aggregates/dashboard"),
-      firestoreCount(c.env, "voters", [["hasVoted", "==", true]])
-    ]);
-    const { current: votes, historical, unclassified } = classifyBallots(allVotes, scope.electionId);
-
-    const chainInfo = verifyVotesArray(votes);
-    const revokedReceipts = new Set();
-    let revocations = 0;
-    for (const v of votes) {
-      if (v.type === "REVOCATION") {
-        revocations++;
-        if (v.targetReceipt) revokedReceipts.add(v.targetReceipt);
-      }
-    }
-    const activeBallots = votes.filter((v) => v.type !== "REVOCATION" && !revokedReceipts.has(v.receipt)).length;
-    let aggregateVoted = Number(aggDoc?.stats?.voted ?? 0);
-
-    const countsMatch = allVotedVoters === votedVoters && unclassified.length === 0 && aggDoc?.electionId === scope.electionId && activeBallots === votedVoters && activeBallots === aggregateVoted;
-
-    await firestoreSet(c.env, "_meta/last_integrity", {
-      electionId: scope.electionId,
-      unclassifiedCount: unclassified.length,
-      historicalCount: historical.length,
-      chainValid: chainInfo.valid === true,
-      countsMatch,
-      checkedAtMs: Date.now(),
-      verifiedCount: chainInfo.totalVotes,
-      message: chainInfo.message
-    });
-
-    if (!chainInfo.valid || !countsMatch) {
-      await createAlert(
-        c.env,
-        "vote_integrity",
-        "critical",
-        "Vote Integrity Check Failed",
-        !chainInfo.valid
-          ? `Hash chain verification failed (${chainInfo.invalidCount} invalid record(s)).`
-          : `Tally mismatch: ${activeBallots} active ballot(s), ${votedVoters} voted voter(s), ${aggregateVoted} in aggregate.`,
-        { chainInfo, activeBallots, votedVoters, aggregateVoted }
-      );
-    } else {
-      await clearResolvedAlerts(c.env, ["vote_integrity", "aggregate_mismatch"]);
-    }
-
-    invalidate("last_integrity");
-    invalidate("admin:alerts");
-    await logAdminAction(c, "RUN_VOTE_INTEGRITY_CHECK", { chainValid: chainInfo.valid, activeBallots, votedVoters, aggregateVoted, countsMatch });
     c.header("Cache-Control", "no-store");
-    return c.json({
-      success: true,
-      checkedAt: new Date().toISOString(),
-      electionId: scope.electionId,
-      scopeComplete: unclassified.length === 0,
-      unclassifiedCount: unclassified.length,
-      historicalCount: historical.length,
-      chain: chainInfo,
-      reconciliation: { activeBallots, votedVoters, nonCurrentVotedVoters: allVotedVoters - votedVoters, aggregateVoted, revocations, countsMatch }
+    const snapshot = await loadReconciliationSnapshot(c.env);
+    const report = reconcileSnapshot(snapshot);
+    // No aggregate repair, publication, alert resolution or public certification here.
+    await logAdminAction(c, "RUN_VOTE_INTEGRITY_CHECK", {
+      electionId: report.electionId, snapshotReadTime: report.snapshotReadTime,
+      status: report.status, chainStatus: report.chain.status, tallyStatus: report.tally.status,
+      countsMatch: report.reconciliation.countsMatch
     });
+    return c.json(report);
   });
 
   app.post("/admin/retally", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {

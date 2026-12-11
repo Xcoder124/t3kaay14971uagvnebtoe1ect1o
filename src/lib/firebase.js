@@ -304,31 +304,60 @@ function firestoreBase(env) {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents`;
 }
 
-export async function firestoreList(env, collection, pageSize = 300) {
+function normalizeSnapshotTime(value) {
+  if (typeof value !== "string") return null;
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
+  if (!m || !Number.isFinite(Date.parse(value))) return null;
+  const frac = (m[2] || "").padEnd(9,"0");
+  if (frac.slice(6)!=="000") return null;
+  return `${m[1]}.${frac.slice(0,6)}Z`;
+}
+
+export async function firestoreList(env, collection, pageSize = 300, { readTime } = {}) {
   const token = await getGoogleAccessToken(env);
   const docs = [];
   let pageToken = "";
+  const seenPageTokens = new Set();
   do {
-    const url = `${firestoreBase(env)}/${collection}?pageSize=${pageSize}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+    const url = `${firestoreBase(env)}/${collection}?pageSize=${pageSize}${readTime ? `&readTime=${encodeURIComponent(readTime)}` : ""}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
     const res = await trackedRead("list", url, { headers: { Authorization: `Bearer ${token}` } });
     const data = await res.json();
     if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore list ${collection} failed`);
+    if (readTime && (!data || typeof data !== "object" || Array.isArray(data) || (data.documents !== undefined && !Array.isArray(data.documents)))) throw new Error("Invalid snapshot list response");
     const batch = data.documents || [];
     recordFirestoreRead(Math.max(1, batch.length));
-    for (const d of batch) docs.push(fromFirestoreDoc(d));
+    for (const d of batch) { if (readTime && (!d?.name?.startsWith(`${firestoreDocName(env,collection)}/`) || !d.fields)) throw new Error("Invalid snapshot document"); docs.push(fromFirestoreDoc(d)); }
     pageToken = data.nextPageToken || "";
+    if (readTime && pageToken) { if (typeof pageToken!=="string" || seenPageTokens.has(pageToken)) throw new Error("Invalid snapshot page token"); seenPageTokens.add(pageToken); }
   } while (pageToken);
   return docs;
 }
 
-export async function firestoreGet(env, docPath) {
+export async function firestoreGet(env, docPath, { readTime } = {}) {
   const token = await getGoogleAccessToken(env);
-  const res = await trackedRead("get", `${firestoreBase(env)}/${docPath}`, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await trackedRead("get", `${firestoreBase(env)}/${docPath}${readTime ? `?readTime=${encodeURIComponent(readTime)}` : ""}`, { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 404) { recordFirestoreRead(1); return null; }
   const data = await res.json();
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore get ${docPath} failed`);
   recordFirestoreRead(1);
+  if (readTime && data?.name!==firestoreDocName(env,docPath)) throw new Error("Invalid snapshot document");
   return fromFirestoreDoc(data);
+}
+
+// Obtain a server-assigned point-in-time snapshot from a single batchGet.
+export async function firestoreSnapshotAnchor(env, docPath) {
+  const token = await getGoogleAccessToken(env);
+  const name = firestoreDocName(env, docPath);
+  const res = await trackedRead("batchGet", `${firestoreBase(env)}:batchGet`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ documents: [name] })
+  });
+  const data = await res.json();
+  if (!res.ok) throw makeFirestoreError(res.status, data, "Snapshot anchor failed");
+  recordFirestoreRead(1);
+  if (!Array.isArray(data) || data.length !== 1 || data[0].found?.name !== name ||
+      !normalizeSnapshotTime(data[0].readTime)) throw new Error("Snapshot anchor unavailable");
+  return { document: fromFirestoreDoc(data[0].found), readTime: normalizeSnapshotTime(data[0].readTime) };
 }
 
 export async function firestoreGetAll(env, docPaths) {
@@ -482,7 +511,7 @@ function buildWhereClause(where = []) {
   };
 }
 
-export async function firestoreRunQuery(env, collectionId, { where = [], orderBy = [], limit = null, startAfter = null, parentPath = "" } = {}) {
+export async function firestoreRunQuery(env, collectionId, { where = [], orderBy = [], limit = null, startAfter = null, parentPath = "", readTime = null } = {}) {
   const token = await getGoogleAccessToken(env);
   const parent = parentPath
     ? `${firestoreBase(env)}/${String(parentPath).replace(/^\/+/, "")}`
@@ -507,10 +536,11 @@ export async function firestoreRunQuery(env, collectionId, { where = [], orderBy
   const res = await trackedRead("query", `${parent}:runQuery`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ structuredQuery })
+    body: JSON.stringify({ structuredQuery, ...(readTime ? { readTime } : {}) })
   });
   const data = await res.json();
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore query ${collectionId} failed`);
+  if (readTime && (!Array.isArray(data) || !data.some(r => r?.readTime) || data.some(r => !r || r.error || r.skippedResults > 0 || (r.readTime && normalizeSnapshotTime(r.readTime) !== normalizeSnapshotTime(readTime))))) throw new Error("Invalid snapshot query response");
   const rows = (Array.isArray(data) ? data : []).filter((r) => r.document).map((r) => fromFirestoreDoc(r.document));
   recordFirestoreRead(Math.max(1, rows.length));
   return rows;
