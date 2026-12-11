@@ -42,8 +42,6 @@ import {
   HEX64,
   receiptCommitment,
   sanitizeInput,
-  sealJson,
-  openSealedJson,
   timingSafeEqualString,
   toMillis,
   verifyCaptcha
@@ -51,7 +49,7 @@ import {
 import * as ElectionMgmt from "../lib/election-management.js";
 import { getUnifiedConfig } from "./settings.js";
 import { extractFacultyDeviceNumber, getSharedPcDeviceLimit, resolveAssistedDeviceForRequest } from "./whitelist.js";
-import { getRecovery, deleteRecovery } from "../lib/recovery-store.js";
+import { getRecovery, recoveryDeleteWrite, openVerifiedRecovery } from "../lib/recovery-store.js";
 import { checkRateLimitKV, getClientIp, logAdminAction, logSecurityEvent, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 
 const QUEUE_MAX_ACTIVE = 70;
@@ -249,7 +247,7 @@ export function registerVoterRoutes(app) {
           3600
         );
         setCookie(c, "__session", sessionToken, { httpOnly: true, secure: true, sameSite: "None", path: "/", maxAge: 3600 });
-        return c.json({ success: true, name: voter.name, grade: voter.grade, section: voter.section || "", csrfToken, isQueue: false, isMockElection: true });
+        return c.json({ success: true, electionId: unifiedConfig.electionId, name: voter.name, grade: voter.grade, section: voter.section || "", csrfToken, isQueue: false, isMockElection: true });
       }
       const fakeToken = await signJwtHS256({ uid: hashedLVN, grade: "12", role: "shadow_realm" }, c.env.JWT_SECRET, 3600);
       return c.json({ name: "JOHN DOE (TEST)", grade: "12", section: "TEST", token: fakeToken, csrfToken: "" });
@@ -598,7 +596,7 @@ export function registerVoterRoutes(app) {
 
     const [voterData, recoveryDoc] = await Promise.all([
       firestoreGet(c.env, `voters/${docId}`),
-      getRecovery(c.env, docId)
+      getRecovery(c.env, scope.electionId, docId)
     ]);
     if (!voterData) return c.json({ error: "Voter not found." }, 404);
 
@@ -609,12 +607,9 @@ export function registerVoterRoutes(app) {
     let revoked = false;
     if (voterData.hasVoted === true) {
       let targetReceipt = providedReceipt || null;
-      if (!targetReceipt && recoveryDoc?.electionId === scope.electionId) {
-        const expMs = toMillis(recoveryDoc.expiresAt || recoveryDoc.expiresAtMs);
-        if (expMs > Date.now()) {
-          const sealed = openSealedJson(c.env, recoveryDoc.sealed);
-          targetReceipt = sealed?.receipt || null;
-        }
+      if (!targetReceipt) {
+        const saved = openVerifiedRecovery(c.env, recoveryDoc, { electionId: scope.electionId, voterId: docId, voter: voterData });
+        targetReceipt = saved?.receipt || null;
       }
       if (!targetReceipt) {
         return c.json({ error: "Cannot reset: this voter's ballot could not be identified. Provide the receipt the voter was given." }, 409);
@@ -669,8 +664,8 @@ export function registerVoterRoutes(app) {
         { merge: true, currentDocument: { updateTime: voterData._updateTime }, deleteFields: ["receipt", "lastBallotId", "ballotCommit", "votedAt", "votedAtMs", "votedElectionId", "votingStatus", "integrityStatus", "assistedVoted"] }
       )
     );
+    if (recoveryDoc) writes.push(recoveryDeleteWrite(c.env, scope.electionId, docId, recoveryDoc));
     await commitAdministrativeMutation(c.env, scope, control, writes);
-    if (recoveryDoc) await deleteRecovery(c.env, docId);
     await rtdbSet(c.env, `voterStatus/${docId}`, { electionId: scope.electionId, hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis() });
     invalidate("voters:roster");
     invalidate("dashboard:");

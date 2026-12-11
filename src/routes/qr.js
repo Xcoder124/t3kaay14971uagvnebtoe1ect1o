@@ -1,3 +1,4 @@
+import { sessionMatchesElection } from "../lib/election-baseline.js";
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
 import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
@@ -278,6 +279,7 @@ export function registerQrRoutes(app) {
       ]);
       if (!voter) return c.json({ success: false, error: "Voter record not found." }, 409);
       const scope = await requireElectionScope(c.env);
+      if (!sessionMatchesElection(u, scope.electionId) || u.isMockElection === true) return c.json({error:"Election session changed.",code:"ELECTION_SESSION_CHANGED"},409);
       if (cfg.electionId !== scope.electionId || !["PENDING", "HISTORICAL"].includes(participation(voter, scope.electionId))) return c.json({ success: false, error: "A ballot is already recorded for this voter." }, 409);
       const isMock = cfg.operational?.isMockElection === true;
       if (isMock || !ElectionMgmt.deriveElectionLifecycle(cfg, Date.now()).canVoteNow) {
@@ -309,7 +311,9 @@ export function registerQrRoutes(app) {
       if (!tx) return c.json({ status: "NONE" }, 400);
       const keyring = getQrKeyring(c.env);
       const service = buildQrService(c.env, keyring);
-      const out = await service.studentStatus(u.uid, tx, (blob) => openSealedJson(c.env, blob));
+      const scope = await requireElectionScope(c.env);
+      if (!sessionMatchesElection(u, scope.electionId) || u.isMockElection === true) return c.json({status:"NONE",code:"ELECTION_SESSION_CHANGED"},409);
+      const out = await service.studentStatus(u.uid, tx, (blob) => openSealedJson(c.env, blob), scope.electionId);
       return c.json(out);
     } catch (e) {
       console.error("[QR] /recovery/status error:", e?.message);

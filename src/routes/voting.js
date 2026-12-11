@@ -30,10 +30,8 @@ import {
   hashCandidateId,
   HEX64,
   maskReceipt,
-  openSealedJson,
   receiptCommitment,
   sanitizeInput,
-  sealJson,
   stableStringify,
   timingSafeEqualString,
   toMillis
@@ -42,7 +40,7 @@ import * as ElectionMgmt from "../lib/election-management.js";
 import { clearResolvedAlerts, createAlert } from "../lib/alerts.js";
 import { r2GetJson, r2PutJson } from "../lib/r2.js";
 import { invalidate, memo } from "../lib/cache.js";
-import { deleteAllRecovery, getRecovery, putRecovery } from "../lib/recovery-store.js";
+import { makeRecoveryRecord, recoveryWrite, readVerifiedElectionRecovery } from "../lib/recovery-store.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
 import { getQrKeyring } from "./qr.js";
 import { getUnifiedConfig } from "./settings.js";
@@ -217,10 +215,21 @@ export function registerVotingRoutes(app) {
     const snap = await firestoreGet(c.env, `voters/${u.uid}`);
     c.header("Cache-Control", "no-store");
     const scope = await requireElectionScope(c.env);
-    if (!sessionMatchesElection(u,scope.electionId)) return c.json({error:"Election session changed. Sign in again.",code:"ELECTION_SESSION_CHANGED"},409);
+    if (!sessionMatchesElection(u,scope.electionId) || u.isMockElection === true) return c.json({error:"Election session changed. Sign in again.",code:"ELECTION_SESSION_CHANGED"},409);
     const state = participation(snap, scope.electionId);
     if (state === "UNCLASSIFIED") return c.json({ error: "Legacy participation requires reconciliation.", code: "PARTICIPATION_UNCLASSIFIED" }, 409);
     return c.json({ recorded: state === "VOTED", participation: state, electionId: scope.electionId });
+  });
+
+  app.post("/vote/recovery", requireAuth, requireRole("voter"), verifyCSRF, async (c) => {
+    c.header("Cache-Control", "no-store");
+    const u = c.get("user");
+    if (!sessionMatchesElection(u, u?.electionId) || u.isMockElection === true) return c.json({ error: "Election session changed.", code: "ELECTION_SESSION_CHANGED" }, 409);
+    if ((await checkRateLimitKV(c.env, `receipt:${u.electionId}:${u.uid}`, 10, 60)).limited) return c.json({ error: "Too many recovery attempts." }, 429);
+    const result = await readVerifiedElectionRecovery(c.env, { electionId: u.electionId, voterId: u.uid });
+    if (result.status === "SESSION_CHANGED") return c.json({ error: "Election session changed.", code: "ELECTION_SESSION_CHANGED" }, 409);
+    if (result.status === "UNCLASSIFIED") return c.json({ error: "Legacy participation requires reconciliation.", code: "PARTICIPATION_UNCLASSIFIED" }, 409);
+    return c.json(result);
   });
 
   app.get("/voter/submit-token", requireAuth, requireRole("voter"), (c) => {
@@ -290,14 +299,9 @@ export function registerVotingRoutes(app) {
     const state = participation(voter, scope.electionId);
     if (state === "UNCLASSIFIED") return c.json({ error: "Legacy participation requires reconciliation.", code: "PARTICIPATION_UNCLASSIFIED" }, 409);
     if (state === "VOTED") {
-      const rec = await getRecovery(c.env, hashedLVN);
-      const expMs = toMillis(rec?.expiresAt || rec?.expiresAtMs);
-      if (rec && rec.electionId === scope.electionId && rec.ballotKey === retryKey && expMs > Date.now()) {
-        const saved = openSealedJson(c.env, rec.sealed);
-        if (saved?.receipt) {
-          return c.json({ success: true, receipt: saved.receipt, hash: saved.hash, shardId: saved.shardId, replayed: true });
-        }
-      }
+      const saved = await readVerifiedElectionRecovery(c.env, { electionId: scope.electionId, voterId: hashedLVN, ballotKey: retryKey });
+      if (saved.status === "SESSION_CHANGED") return c.json({ error: "Election session changed.", code: "ELECTION_SESSION_CHANGED" }, 409);
+      if (saved.status === "CONFIRMED") return c.json({ success: true, receipt: saved.receipt, hash: saved.hash, shardId: saved.shardId, replayed: true });
       return c.json({ error: "Already voted.", code: "ALREADY_VOTED" }, 403);
     }
 
@@ -320,8 +324,10 @@ export function registerVotingRoutes(app) {
     const nowMs = Date.now();
     if (!voter._updateTime) return c.json({ error: "Voter version unavailable." }, 503);
 
+    const recovery = makeRecoveryRecord(c.env, { electionId: scope.electionId, voterId: hashedLVN, ballotKey: retryKey, receipt, hash: currentHash, shardId, expiresAtMs: nowMs + RECOVERY_TTL_MS });
     try {
       await firestoreCommit(c.env, [
+        recoveryWrite(c.env, scope.electionId, hashedLVN, recovery),
         ...ballotControlGuards(c.env, scope, control),
         candidatePointerGuard(c.env, candidateSnapshot),
         buildSetWrite(
@@ -350,15 +356,6 @@ export function registerVotingRoutes(app) {
       }
       throw err;
     }
-
-    // Replay-safe receipt recovery now lives in R2 (not Firestore). Written only by the request that WON the
-    // atomic commit, so concurrent duplicates can never overwrite it with a receipt that isn't in the ledger.
-    await putRecovery(c.env, hashedLVN, {
-      electionId: scope.electionId,
-      ballotKey: retryKey,
-      sealed: sealJson(c.env, { receipt, hash: currentHash, shardId }),
-      expiresAtMs: nowMs + RECOVERY_TTL_MS
-    });
 
     const postTasks = [
       rtdbSet(c.env, `voterStatus/${hashedLVN}`, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
