@@ -1,3 +1,4 @@
+import { trackedRead } from "./read-telemetry.js";
 import { markQuotaExhausted, recordFirestoreRead } from "./cache.js";
 
 function makeFirestoreError(status, data, fallbackMsg) {
@@ -296,7 +297,7 @@ export async function firestoreList(env, collection, pageSize = 300) {
   let pageToken = "";
   do {
     const url = `${firestoreBase(env)}/${collection}?pageSize=${pageSize}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await trackedRead("list", url, { headers: { Authorization: `Bearer ${token}` } });
     const data = await res.json();
     if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore list ${collection} failed`);
     const batch = data.documents || [];
@@ -309,7 +310,7 @@ export async function firestoreList(env, collection, pageSize = 300) {
 
 export async function firestoreGet(env, docPath) {
   const token = await getGoogleAccessToken(env);
-  const res = await fetch(`${firestoreBase(env)}/${docPath}`, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await trackedRead("get", `${firestoreBase(env)}/${docPath}`, { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 404) { recordFirestoreRead(1); return null; }
   const data = await res.json();
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore get ${docPath} failed`);
@@ -321,7 +322,7 @@ export async function firestoreGetAll(env, docPaths) {
   if (!docPaths || docPaths.length === 0) return [];
   const token = await getGoogleAccessToken(env);
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents:batchGet`;
-  const res = await fetch(url, {
+  const res = await trackedRead("batchGet", url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ documents: docPaths.map((p) => firestoreDocName(env, p)) })
@@ -490,7 +491,7 @@ export async function firestoreRunQuery(env, collectionId, { where = [], orderBy
   }
   if (limit != null) structuredQuery.limit = limit;
 
-  const res = await fetch(`${parent}:runQuery`, {
+  const res = await trackedRead("query", `${parent}:runQuery`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ structuredQuery })
@@ -507,7 +508,7 @@ export async function firestoreCount(env, collectionId, where = []) {
   const structuredQuery = { from: [{ collectionId }] };
   const whereClause = buildWhereClause(where);
   if (whereClause) structuredQuery.where = whereClause;
-  const res = await fetch(`${firestoreBase(env)}:runAggregationQuery`, {
+  const res = await trackedRead("count", `${firestoreBase(env)}:runAggregationQuery`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({

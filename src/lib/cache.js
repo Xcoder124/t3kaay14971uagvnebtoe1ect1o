@@ -1,3 +1,4 @@
+import { recordEstimatedReads } from "./read-telemetry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // Per-isolate memory helpers: free, zero-KV, zero-Firestore.
@@ -39,6 +40,7 @@ export function recordFirestoreRead(count = 1, explicitRoute = null) {
   if (n <= 0) return;
   ensureCurrentDay();
   totalReadsToday += n;
+  recordEstimatedReads(n);
   const route = explicitRoute || routeStorage.getStore() || "_background";
   readsByRoute.set(route, (readsByRoute.get(route) || 0) + n);
 }
