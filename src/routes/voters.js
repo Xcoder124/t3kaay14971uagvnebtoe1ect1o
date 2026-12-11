@@ -321,6 +321,18 @@ export function registerVoterRoutes(app) {
     return c.json(await readQueueStatus(c.env,{electionId:scope.electionId,grade:u.grade,uid:u.uid}));
   });
 
+  // Readiness is a registry count, not a published result aggregate.
+  app.get("/admin/voters/readiness", requireAuth, requireRole("admin"), async (c) => {
+    c.header("Cache-Control", "no-store");
+    const scope = await requireElectionScope(c.env);
+    const count = await firestoreCount(c.env, "voters");
+    const checked = await requireElectionScope(c.env);
+    if (checked.electionId !== scope.electionId || checked._updateTime !== scope._updateTime)
+      return c.json({ error: "Election changed; retry readiness check." }, 409);
+    if (!Number.isSafeInteger(count) || count < 0) return c.json({ error: "Invalid registry count." }, 503);
+    return c.json({ success: true, electionId: scope.electionId, count });
+  });
+
   app.get("/admin/voters", requireAuth, requireRole("admin"), async (c) => {
     const bypass = c.req.query("refresh") === "1";
     const scope = await requireElectionScope(c.env);
