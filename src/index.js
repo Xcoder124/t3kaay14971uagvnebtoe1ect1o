@@ -119,8 +119,12 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   const d = new Date(scheduledTime);
   const isDailySlot = d.getUTCHours() === 3 && d.getUTCMinutes() < 15;
 
-  let cfg = null;
-  try { cfg = await getUnifiedConfig(env); } catch (e) { console.error("[CRON] config read failed:", e?.message); }
+  let cfg;
+  let configError = null;
+  try { cfg = await getUnifiedConfig(env); } catch (e) {
+    configError = e instanceof Error ? e : new Error(String(e));
+    console.error("[CRON] config read failed:", configError.message);
+  }
   const op = cfg?.operational || {};
   const live = op.isLive === true;
   const queueOn = live && op.isQueue === true;
@@ -131,6 +135,9 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   } catch (e) {
     console.error("[CRON] QR keyring tick error:", e?.message);
   }
+
+  // Keep independent QR maintenance, but do not assume an unknown election is idle.
+  if (configError) throw configError;
 
   if (!live && !isDailySlot) return; // idle: ~1 config read + keyring tick per 15 min
 

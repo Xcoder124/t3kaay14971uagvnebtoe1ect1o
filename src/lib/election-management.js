@@ -718,4 +718,5 @@ export const validateScheduleUpdate = moduleShim.exports.validateScheduleUpdate;
 export const authorizeVoterLogin = moduleShim.exports.authorizeVoterLogin;
 export const authorizeBallotSubmission = moduleShim.exports.authorizeBallotSubmission;
 export const authorizeRegistrationAction = moduleShim.exports.authorizeRegistrationAction;
+export const generateElectionId = moduleShim.exports.generateElectionId;
 export default moduleShim.exports;
