@@ -1,3 +1,4 @@
+import {mutateQueue} from "./lib/election-queue.js";
 import { cleanupExpiredReceipts } from "./lib/receipt-cleanup.js";
 import { withOAuthContext } from "./lib/firebase.js";
 import { withReadTelemetry, logReadTelemetry } from "./lib/read-telemetry.js";
@@ -129,7 +130,7 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   }
   const op = cfg?.operational || {};
   const live = op.isLive === true;
-  const queueOn = live && op.isQueue === true;
+  const queueOn = live && op.isQueue === true && env.ENABLE_SCOPED_QUEUE === "true";
 
   // QR keyring activation / rotation is time-based and cheap -> always run.
   try {
@@ -174,19 +175,11 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
     );
   }
 
-  // Heal abandoned RTDB queue slots (>15 minutes old) - only while a queue is actually running.
-  if (queueOn) {
-    const queue = await rtdbGet(env, "queue").catch(() => null);
-    if (queue && typeof queue === "object") {
-      const maxAgeMs = 15 * 60 * 1000;
-      for (const [slotId, entry] of Object.entries(queue)) {
-        const joinedAt = Number(entry?.joinedAt || entry?.updatedAt || 0);
-        if (joinedAt > 0 && now - joinedAt > maxAgeMs) {
-          await rtdbRemove(env, `queue/${slotId}`).catch(() => {});
-        }
-      }
-    }
+  // Expire tickets and promote waiting voters in the current election only.
+  if(queueOn) for(const grade of [7,8,9,10,11,12]) {
+    await mutateQueue(env,{electionId:cfg.electionId,grade,action:"sweep",now}).catch(e=>console.error("[CRON] queue sweep failed",e.message));
   }
+
 }
 
 export default {
