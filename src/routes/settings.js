@@ -1,3 +1,6 @@
+import { requireElectionScope } from "../lib/election-scope.js";
+import { readElectionControl, buildLifecycleCommit, buildControlInitialization } from "../lib/election-control.js";
+import { requireSuperAdmin } from "../middleware/auth.js";
 import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
 import { invalidate, memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
@@ -17,15 +20,10 @@ async function loadUnifiedConfig(env) {
     rtdbGet(env, "status").catch(() => ({}))
   ]);
   const doc = statusDoc || {};
-  if (!doc.electionId || !/^[A-Za-z0-9]{10}$/.test(String(doc.electionId))) {
-    const persistentId = ElectionMgmt.generateElectionId();
-    doc.electionId = persistentId;
-    await firestoreSet(env, "settings/electionStatus", { electionId: persistentId }, true).catch(() => {});
-  }
   return ElectionMgmt.migrateLegacyConfig({
     electionStatusDoc: doc,
     configDoc: configDoc || {},
-    rtdbStatus: rtdbStatus || {}
+    rtdbStatus: { ...(rtdbStatus || {}), ...Object.fromEntries(["isLive","isPaused","isQueue","isMockElection"].filter(k=>typeof doc[k]==="boolean").map(k=>[k,doc[k]])) }
   });
 }
 
@@ -41,7 +39,30 @@ async function getActiveSessionCount(env) {
   return count;
 }
 
+async function commitLifecycle(c,scope,control,nextConfig,lifecycle){
+ const u=c.get("user");
+ await firestoreCommit(c.env,buildLifecycleCommit(c.env,scope,control,nextConfig,lifecycle,u?.email));
+ invalidate("unifiedConfig");
+ try {
+   const op=nextConfig.operational;
+   await rtdbUpdate(c.env,"status",{isLive:op.isLive,isPaused:op.isPaused,isQueue:op.isQueue,isMockElection:op.isMockElection,lifecycleState:lifecycle.state||"UNCONFIGURED",configVersion:nextConfig.configVersion});
+   return true;
+ }catch(err){console.error("[LIFECYCLE] RTDB mirror failed",err?.message);return false;}
+}
+
 export function registerSettingsRoutes(app) {
+  app.post("/admin/election/control/initialize", requireAuth, requireSuperAdmin, verifyCSRF, async (c) => {
+    const body = await c.req.json().catch(()=>({}));
+    const scope = await requireElectionScope(c.env);
+    if(body.electionId!==scope.electionId || body.confirmation!=="INITIALIZE ELECTION CONTROL") return c.json({error:"Explicit election confirmation required."},400);
+    const current=await loadUnifiedConfig(c.env);
+    if(current.electionId!==scope.electionId || current.operational.isLive || current.schedule.voting.formallyClosed || ElectionMgmt.deriveElectionLifecycle(current,Date.now()).state==="VOTING_CLOSED") return c.json({error:"Control initialization requires inactive setup."},409);
+    const ballots=await firestoreRunQuery(c.env,"votes",{where:[["electionId","==",scope.electionId]],limit:1});
+    if(ballots.length!==0)return c.json({error:"Existing election ballots require a separate migration."},409);
+    await firestoreCommit(c.env,buildControlInitialization(c.env,scope));
+    return c.json({success:true,electionId:scope.electionId,mode:"SETUP"});
+  });
+
   app.get("/settings", async (c) => {
     const [unified, strictProtocols] = await Promise.all([
       getUnifiedConfig(c.env),
@@ -126,7 +147,10 @@ export function registerSettingsRoutes(app) {
       if (typeof isLive !== "boolean" && typeof isPaused !== "boolean" && typeof isQueue !== "boolean") {
         return c.json({ error: "Invalid status values" }, 400);
       }
+      const scope = await requireElectionScope(c.env);
+      const control = await readElectionControl(c.env, scope);
       const current = await loadUnifiedConfig(c.env);
+      if (current.electionId !== scope.electionId || current.configVersion !== (scope.configVersion ?? 1)) return c.json({error:"Election changed.",code:"STALE_CONFIG"},409);
       if (expectedConfigVersion != null && Number(expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
       }
@@ -139,30 +163,9 @@ export function registerSettingsRoutes(app) {
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
       const u = c.get("user");
 
-      await Promise.all([
-        firestoreSet(c.env, "settings/electionStatus", {
-          configVersion: nextVersion,
-          electionId: nextConfig.electionId ?? null,
-          timezone: nextConfig.timezone || "Asia/Manila",
-          isPaused: nextConfig.operational.isPaused === true,
-          activeGrade: nextConfig.operational.activeGrade ?? null,
-          gradeSessions: nextConfig.operational.gradeSessions || {},
-          votingTimeLimitMinutes: nextConfig.operational.votingTimeLimitMinutes ?? 15,
-          schedule: nextConfig.schedule || {},
-          updatedBy: u?.email || "admin"
-        }),
-        rtdbUpdate(c.env, "status", {
-          isLive: nextConfig.operational.isLive === true,
-          isPaused: nextConfig.operational.isPaused === true,
-          isQueue: nextConfig.operational.isQueue === true,
-          isMockElection: nextConfig.operational.isMockElection === true,
-          lifecycleState: lifecycle.state || "UNCONFIGURED",
-          configVersion: nextVersion
-        })
-      ]);
-      invalidate("unifiedConfig");
+      const mirrorUpdated = await commitLifecycle(c, scope, control, nextConfig, lifecycle);
       await logAdminAction(c, "UPDATE_SYSTEM_STATUS", { reason: sanitizeInput(reason || "") });
-      return c.json({ success: true, message: "System status updated", configVersion: nextVersion, operational: nextConfig.operational, lifecycle });
+      return c.json({ success: true, mirrorUpdated, message: "System status updated", configVersion: nextVersion, operational: nextConfig.operational, lifecycle });
     } catch (err) {
       console.error("[POST /admin/system/status]", err);
       return c.json({ error: err?.message || "Failed to update system status" }, 500);
@@ -172,7 +175,10 @@ export function registerSettingsRoutes(app) {
   app.post("/admin/settings/session", requireAuth, requireRole("admin"), verifyCSRF, gateMockElectionToggle, async (c) => {
     try {
       const body = c.get("parsedBody") || (await c.req.json().catch(() => ({})));
+      const scope = await requireElectionScope(c.env);
+      const control = await readElectionControl(c.env, scope);
       const current = await loadUnifiedConfig(c.env);
+      if (current.electionId !== scope.electionId || current.configVersion !== (scope.configVersion ?? 1)) return c.json({error:"Election changed.",code:"STALE_CONFIG"},409);
       if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
       }
@@ -201,34 +207,10 @@ export function registerSettingsRoutes(app) {
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
       const u = c.get("user");
 
-      await Promise.all([
-        firestoreSet(c.env, "settings/electionStatus", {
-          configVersion: nextVersion,
-          electionId: nextConfig.electionId ?? null,
-          timezone: nextConfig.timezone || "Asia/Manila",
-          isPaused: nextConfig.operational.isPaused === true,
-          activeGrade: nextConfig.operational.activeGrade ?? null,
-          gradeSessions: nextConfig.operational.gradeSessions || {},
-          votingTimeLimitMinutes: nextConfig.operational.votingTimeLimitMinutes ?? 15,
-          schedule: nextConfig.schedule || {},
-          updatedBy: u?.email || "admin"
-        }),
-        firestoreSet(c.env, "settings/config", {
-          voterTimeoutMinutes: nextConfig.operational.votingTimeLimitMinutes ?? 15
-        }),
-        rtdbUpdate(c.env, "status", {
-          isLive: nextConfig.operational.isLive === true,
-          isPaused: nextConfig.operational.isPaused === true,
-          isQueue: nextConfig.operational.isQueue === true,
-          isMockElection: nextConfig.operational.isMockElection === true,
-          lifecycleState: lifecycle.state || "UNCONFIGURED",
-          configVersion: nextVersion
-        })
-      ]);
-      invalidate("unifiedConfig");
+      const mirrorUpdated = await commitLifecycle(c, scope, control, nextConfig, lifecycle);
       await logAdminAction(c, "SET_ELECTION_OPERATIONAL_STATE", { reason: sanitizeInput(body.reason || "") });
       return c.json({
-        success: true,
+        success: true, mirrorUpdated,
         configVersion: nextVersion,
         operational: nextConfig.operational,
         lifecycle,
@@ -242,90 +224,16 @@ export function registerSettingsRoutes(app) {
 
 
   app.post("/admin/election/new-session", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    try {
-      const body = await c.req.json().catch(() => ({}));
-      const current = await loadUnifiedConfig(c.env);
-      const nextElectionId = ElectionMgmt.generateElectionId();
-      const nextVersion = current.configVersion + 1;
-      const nextSchedule = JSON.parse(JSON.stringify(current.schedule || {}));
-      if (nextSchedule.voting) {
-        nextSchedule.voting.formallyClosed = false;
-        nextSchedule.voting.closedAtMs = null;
-      }
-      const nextOp = {
-        ...current.operational,
-        isLive: false,
-        isPaused: false
-      };
-      const u = c.get("user");
-
-      // Reset global voter cast flags so all unified voters can vote in the new organization's election
-      const votedVoters = await firestoreRunQuery(c.env, "voters", { where: [["hasVoted", "==", true]] }).catch(() => []);
-      if (votedVoters.length > 0) {
-        await firestoreCommit(
-          c.env,
-          votedVoters.map((v) =>
-            buildSetWrite(c.env, `voters/${v._docId}`, {
-              hasVoted: false,
-              integrityStatus: "PENDING",
-              votingStatus: "PENDING"
-            }, { merge: true })
-          )
-        );
-      }
-
-      const totalVotersCount = await firestoreCount(c.env, "voters").catch(() => 0);
-      const nextLifecycle = ElectionMgmt.deriveElectionLifecycle(
-        { ...current, electionId: nextElectionId, operational: nextOp, schedule: nextSchedule, configVersion: nextVersion },
-        Date.now()
-      );
-      const emptyDashboard = { stats: { total: totalVotersCount, voted: 0, percentage: "0.0", grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
-      await Promise.all([
-        firestoreSet(c.env, "settings/electionStatus", {
-          configVersion: nextVersion,
-          electionId: nextElectionId,
-          timezone: current.timezone || "Asia/Manila",
-          isPaused: false,
-          activeGrade: nextOp.activeGrade ?? null,
-          gradeSessions: nextOp.gradeSessions || {},
-          votingTimeLimitMinutes: nextOp.votingTimeLimitMinutes ?? 15,
-          schedule: nextSchedule,
-          updatedBy: u?.email || "admin"
-        }),
-        rtdbUpdate(c.env, "status", {
-          isLive: false,
-          isPaused: false,
-          isQueue: nextOp.isQueue === true,
-          isMockElection: nextOp.isMockElection === true,
-          lifecycleState: nextLifecycle.state || "UNCONFIGURED",
-          configVersion: nextVersion
-        }),
-        rtdbRemove(c.env, "voterStatus").catch(() => {}),
-        firestoreSet(c.env, "aggregates/dashboard", emptyDashboard, false)
-      ]);
-
-      invalidate();
-      await logAdminAction(c, "START_NEW_ELECTION_SESSION", {
-        electionId: nextElectionId,
-        orgName: sanitizeInput(body.orgName || ""),
-        resetVoters: votedVoters.length
-      });
-      return c.json({
-        success: true,
-        electionId: nextElectionId,
-        configVersion: nextVersion,
-        resetVoters: votedVoters.length
-      });
-    } catch (err) {
-      console.error("[POST /admin/election/new-session]", err);
-      return c.json({ error: err?.message || "Failed to start new election session" }, 500);
-    }
+    return c.json({success:false,code:"ELECTION_MAINTENANCE_REQUIRED",error:"Operation restricted until coordinated maintenance is implemented."},409);
   });
 
   app.post("/admin/settings/schedule", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     try {
       const body = await c.req.json().catch(() => ({}));
+      const scope = await requireElectionScope(c.env);
+      const control = await readElectionControl(c.env, scope);
       const current = await loadUnifiedConfig(c.env);
+      if (current.electionId !== scope.electionId || current.configVersion !== (scope.configVersion ?? 1)) return c.json({error:"Election changed.",code:"STALE_CONFIG"},409);
       if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
       }
@@ -335,16 +243,9 @@ export function registerSettingsRoutes(app) {
       const nextVersion = current.configVersion + 1;
       const nextConfig = { ...current, schedule: check.nextSchedule, configVersion: nextVersion };
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
-      await Promise.all([
-        firestoreSet(c.env, "settings/electionStatus", { configVersion: nextVersion, schedule: nextConfig.schedule }),
-        rtdbUpdate(c.env, "status", {
-          lifecycleState: lifecycle.state || "UNCONFIGURED",
-          configVersion: nextVersion
-        })
-      ]);
-      invalidate("unifiedConfig");
+      const mirrorUpdated = await commitLifecycle(c, scope, control, nextConfig, lifecycle);
       await logAdminAction(c, "UPDATE_ELECTION_SCHEDULE", { reason: sanitizeInput(body.reason || "") });
-      return c.json({ success: true, configVersion: nextVersion, schedule: nextConfig.schedule, lifecycle });
+      return c.json({ success: true, mirrorUpdated, configVersion: nextVersion, schedule: nextConfig.schedule, lifecycle });
     } catch (err) {
       console.error("[POST /admin/settings/schedule]", err);
       return c.json({ error: err?.message || "Failed to update election schedule" }, 500);

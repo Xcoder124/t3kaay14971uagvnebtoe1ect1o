@@ -1,8 +1,8 @@
 // Coordination primitives only. No route is enabled by this module.
 import { validElectionId, electionScopeGuard } from './election-scope.js';
 import { firestoreGet, firestoreCommit, firestoreDocName, buildSetWrite } from './firebase.js';
-const MODES = new Set(['SETUP','OPEN','CLOSED','MAINTENANCE']);
-const TRANSITIONS = {SETUP:['SETUP','OPEN','MAINTENANCE'],OPEN:['OPEN','CLOSED','MAINTENANCE'],CLOSED:['CLOSED','MAINTENANCE'],MAINTENANCE:['MAINTENANCE','SETUP','CLOSED']};
+const MODES = new Set(['SETUP','OPEN','PAUSED','CLOSED','MAINTENANCE']);
+const TRANSITIONS = {SETUP:['SETUP','OPEN','CLOSED','MAINTENANCE'],OPEN:['OPEN','PAUSED','CLOSED','MAINTENANCE'],PAUSED:['PAUSED','OPEN','CLOSED','MAINTENANCE'],CLOSED:['CLOSED','MAINTENANCE'],MAINTENANCE:['MAINTENANCE','SETUP','CLOSED']};
 function fail(code){throw new Error(code);}
 function version(v){return typeof v==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(v) && Number.isFinite(Date.parse(v));}
 function scopeId(scope){if(!validElectionId(scope?.electionId)||!version(scope._updateTime))fail('ELECTION_SCOPE_UNAVAILABLE');return scope.electionId;}
@@ -29,3 +29,23 @@ export function buildAdministrativeCommit(env,scope,control,writes,{nextMode=con
  return [electionScopeGuard(env,scope),...writes,buildSetWrite(env,controlPath(id),{revision:control.revision+1,mode:nextMode},{currentDocument:{updateTime:control._updateTime}})];
 }
 export async function commitAdministrativeMutation(env,scope,control,writes,options){return firestoreCommit(env,buildAdministrativeCommit(env,scope,control,writes,options));}
+
+// Lifecycle fields are committed in Firestore with the revision. RTDB is a projection.
+export function lifecycleControlMode(control,nextConfig,lifecycle){
+ if(control.mode==='MAINTENANCE')fail('ELECTION_MAINTENANCE_REQUIRED');
+ const closed=nextConfig?.schedule?.voting?.formallyClosed===true||lifecycle?.state==='VOTING_CLOSED';
+ if(control.mode==='CLOSED'){if(!closed||nextConfig?.operational?.isLive===true)fail('ELECTION_CONTROL_TRANSITION_INVALID');return 'CLOSED';}
+ if(closed)return 'CLOSED';
+ if(lifecycle?.canVoteNow===true&&nextConfig?.operational?.isMockElection!==true)return 'OPEN';
+ return control.mode==='SETUP'?'SETUP':'PAUSED';
+}
+export function buildLifecycleCommit(env,scope,control,nextConfig,lifecycle,actor){
+ const id=scopeId(scope);
+ if(nextConfig?.electionId!==id||!Number.isSafeInteger(nextConfig.configVersion)||nextConfig.configVersion!==(scope.configVersion??1)+1||!nextConfig.operational||!nextConfig.schedule)fail('STALE_CONFIG');
+ const op=nextConfig.operational;
+ for(const k of ['isLive','isPaused','isQueue','isMockElection'])if(typeof op[k]!=='boolean')fail('INVALID_OPERATIONAL_STATE');
+ const mode=lifecycleControlMode(control,nextConfig,lifecycle);
+ const writes=buildAdministrativeCommit(env,scope,control,[buildSetWrite(env,'settings/config',{voterTimeoutMinutes:op.votingTimeLimitMinutes??15})],{nextMode:mode});
+ writes[0]=buildSetWrite(env,'settings/electionStatus',{electionId:id,configVersion:nextConfig.configVersion,timezone:nextConfig.timezone||'Asia/Manila',isLive:op.isLive,isPaused:op.isPaused,isQueue:op.isQueue,isMockElection:op.isMockElection,activeGrade:op.activeGrade??null,gradeSessions:op.gradeSessions||{},votingTimeLimitMinutes:op.votingTimeLimitMinutes??15,schedule:nextConfig.schedule,updatedBy:actor||'admin'},{currentDocument:{updateTime:scope._updateTime}});
+ return writes;
+}

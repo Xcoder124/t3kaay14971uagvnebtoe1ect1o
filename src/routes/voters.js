@@ -1,3 +1,5 @@
+import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
+import { chainHeadPrecondition } from "../lib/chain-guards.js";
 import { participationView } from "../lib/participation-view.js";
 import { participation } from "../lib/participation.js";
 import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
@@ -438,6 +440,9 @@ export function registerVoterRoutes(app) {
   });
 
   app.post("/admin/voters/add", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode === "OPEN") return c.json({error: "Administrative roster changes require a non-open election."}, 409);
     const body = await c.req.json().catch(() => ({}));
     const electionConfig = await getUnifiedConfig(c.env);
     const regAuth = ElectionMgmt.authorizeRegistrationAction({
@@ -466,7 +471,7 @@ export function registerVoterRoutes(app) {
     const [sectionData, gradePrefix, existingVoters] = await Promise.all([
       getOrGenerateCode(c.env, "section_data", sectionKey),
       getOrGenerateCode(c.env, "grade_prefix", targetGrade),
-      getVoterRoster(c.env).then((r) => r.voters || [])
+      firestoreList(c.env, "voters")
     ]);
 
     const accessCode = sectionData.access_code;
@@ -487,6 +492,7 @@ export function registerVoterRoutes(app) {
       const cleanName = rawName.toUpperCase().trim();
       const existing = existingByName.get(cleanName);
       if (existing) {
+        if (!existing._updateTime || existing.hasVoted === true) return c.json({error:"Protected voter record requires reconciliation."},409);
         writes.push(
           buildSetWrite(c.env, `voters/${existing._docId}`, {
             grade: targetGrade,
@@ -494,7 +500,7 @@ export function registerVoterRoutes(app) {
             code: hashedCode,
             codeHash: encCode,
             updatedAtMs: Date.now()
-          })
+          }, {currentDocument:{updateTime:existing._updateTime}})
         );
         updated++;
       } else {
@@ -512,13 +518,13 @@ export function registerVoterRoutes(app) {
             codeHash: encCode,
             hasVoted: false,
             addedAt: new Date().toISOString()
-          }, { merge: false })
+          }, { merge: false, currentDocument:{exists:false} })
         );
         added++;
       }
     }
 
-    await firestoreCommit(c.env, writes);
+    await commitAdministrativeMutation(c.env, scope, control, writes);
     invalidate("voters:roster");
     c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
     await logAdminAction(c, "VOTERS_UPSERT", { grade: targetGrade, section, added, updated });
@@ -540,6 +546,9 @@ export function registerVoterRoutes(app) {
   });
 
   app.post("/admin/voters/delete", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode === "OPEN") return c.json({error: "Administrative roster changes require a non-open election."}, 409);
     const body = await c.req.json().catch(() => ({}));
     const rawId = sanitizeInput(body.id || "");
     const rawLvn = sanitizeInput(body.lvn || "");
@@ -554,7 +563,7 @@ export function registerVoterRoutes(app) {
       return c.json({ error: "Cannot remove a voter that has already voted." }, 409);
     }
     if (!v._updateTime) return c.json({error: "Voter version unavailable."}, 503);
-    await firestoreCommit(c.env, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
+    await commitAdministrativeMutation(c.env, scope, control, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
     await rtdbRemove(c.env, `voterStatus/${docId}`).catch(() => {});
     invalidate("voters:roster");
     c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
@@ -563,6 +572,8 @@ export function registerVoterRoutes(app) {
   });
 
   app.post("/admin/voters/reset", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
     const body = await c.req.json().catch(() => ({}));
     const rawId = sanitizeInput(body.id || "");
     const rawLvn = sanitizeInput(body.lvn || "");
@@ -582,11 +593,10 @@ export function registerVoterRoutes(app) {
     ]);
     if (!voterData) return c.json({ error: "Voter not found." }, 404);
 
-    const scope = await requireElectionScope(c.env);
     if (!voterData._updateTime) return c.json({ error: "Voter version unavailable." }, 503);
     const state = participation(voterData, scope.electionId);
     if (state === "UNCLASSIFIED" || state === "HISTORICAL") return c.json({ error: "Participation requires separate reconciliation." }, 409);
-    const writes = [electionScopeGuard(c.env, scope)];
+    const writes = [];
     let revoked = false;
     if (voterData.hasVoted === true) {
       let targetReceipt = providedReceipt || null;
@@ -617,8 +627,11 @@ export function registerVoterRoutes(app) {
       if (voteData.electionId !== scope.electionId) return c.json({ error: "Ballot election identity is unverified or historical." }, 409);
       if (existingRevoke) return c.json({ error: "That ballot was already revoked." }, 409);
 
-      const shardId = voteData.shardId || `chain_shard_${String(parseInt(docId.slice(0, 4), 16) % SHARD_COUNT).padStart(2, "0")}`;
+      const shardId = voteData.shardId;
+      if (!voteData._updateTime) return c.json({error: "Ballot version unavailable."}, 503);
+      writes.push({verify: buildSetWrite(c.env, `votes/${targetReceipt}`, {}).update.name, currentDocument: {updateTime: voteData._updateTime}});
       const chainDoc = await firestoreGet(c.env, `_meta/${shardId}`);
+      if (!chainDoc || !Number.isSafeInteger(voteData.sequence) || voteData.sequence < 1 || chainDoc.count < voteData.sequence) return c.json({error:"Ballot chain requires reconciliation."},409);
       const prevHash = chainDoc?.hash || `GENESIS_${shardId}`;
       const sequence = Number(chainDoc?.count || 0) + 1;
       const revocationHash = crypto.createHash("sha256").update(`REVOKE:${targetReceipt}:${prevHash}`).digest("hex");
@@ -634,7 +647,7 @@ export function registerVoterRoutes(app) {
           sequence,
           createdAtMs: Date.now()
         }, { merge: false, currentDocument: { exists: false } }),
-        buildSetWrite(c.env, `_meta/${shardId}`, { electionId: scope.electionId, hash: revocationHash, count: sequence, updatedAtMs: Date.now() }, { currentDocument: chainDoc?._updateTime ? { updateTime: chainDoc._updateTime } : { exists: false } })
+        buildSetWrite(c.env, `_meta/${shardId}`, { electionId: scope.electionId, hash: revocationHash, count: sequence, updatedAtMs: Date.now() }, { currentDocument: chainHeadPrecondition(scope.electionId, shardId, chainDoc) })
       );
       revoked = true;
     }
@@ -647,7 +660,7 @@ export function registerVoterRoutes(app) {
         { merge: true, currentDocument: { updateTime: voterData._updateTime }, deleteFields: ["receipt", "lastBallotId", "ballotCommit", "votedAt", "votedAtMs", "votedElectionId", "votingStatus", "integrityStatus", "assistedVoted"] }
       )
     );
-    await firestoreCommit(c.env, writes);
+    await commitAdministrativeMutation(c.env, scope, control, writes);
     if (recoveryDoc) await deleteRecovery(c.env, docId);
     await rtdbSet(c.env, `voterStatus/${docId}`, { electionId: scope.electionId, hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis() });
     invalidate("voters:roster");
@@ -659,21 +672,26 @@ export function registerVoterRoutes(app) {
   });
 
   app.post("/admin/voters/reset-missed", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
     const body = await c.req.json().catch(() => ({}));
     const lvn = sanitizeInput(body.lvn || "");
     if (!lvn) return c.json({ error: "LVN required" }, 400);
     const hashedLVN = hashLVN(c.env, lvn);
-    await firestoreCommit(c.env, [
-      buildSetWrite(c.env, `voters/${hashedLVN}`, { isMissed: false }, { merge: true, deleteFields: ["missedAt", "missedAtMs"] })
+    const voter = await firestoreGet(c.env, `voters/${hashedLVN}`);
+    if (!voter?._updateTime) return c.json({error:"Voter unavailable."},404);
+    await commitAdministrativeMutation(c.env, scope, control, [
+      buildSetWrite(c.env, `voters/${hashedLVN}`, { isMissed: false }, { merge: true, currentDocument:{updateTime:voter._updateTime}, deleteFields: ["missedAt", "missedAtMs", "missedElectionId"] })
     ]);
-    await rtdbUpdate(c.env, `voterStatus/${hashedLVN}`, { isMissed: false }).catch(() => {});
+    await rtdbUpdate(c.env, `voterStatus/${hashedLVN}`, { isMissed: false, electionId:scope.electionId }).catch(() => {});
     await logAdminAction(c, "RESET_MISSED", { lvn: "***" });
     return c.json({ success: true });
   });
 
   app.post("/admin/session/end", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const statusDoc = await firestoreGet(c.env, "settings/electionStatus");
-    const activeGrade = statusDoc?.activeGrade || "ALL";
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    const activeGrade = scope?.activeGrade || "ALL";
     const where = [["hasVoted", "==", false]];
     if (activeGrade && activeGrade !== "ALL" && activeGrade !== 0) {
       where.push(["grade", "==", String(activeGrade)]);
@@ -683,12 +701,15 @@ export function registerVoterRoutes(app) {
     const writes = [];
     const rtdbMissed = {};
     for (const v of unvoted) {
-      if (!v.isMissed) {
+      if (participation(v,scope.electionId) === "PENDING" && !(v.isMissed && v.missedElectionId === scope.electionId)) {
+        if (!v._updateTime) return c.json({error:"Voter version unavailable."},503);
         rtdbMissed[`${v._docId}/isMissed`] = true;
-        writes.push(buildSetWrite(c.env, `voters/${v._docId}`, { isMissed: true, missedAtMs: nowMs }));
+        rtdbMissed[`${v._docId}/electionId`] = scope.electionId;
+        writes.push(buildSetWrite(c.env, `voters/${v._docId}`, { isMissed: true, missedElectionId: scope.electionId, missedAtMs: nowMs }, {currentDocument: {updateTime: v._updateTime}}));
       }
     }
-    if (writes.length > 0) await firestoreCommit(c.env, writes);
+    if (writes.length > 398) return c.json({error:"Session end exceeds atomic batch limit; coordinated bulk maintenance required.",code:"ATOMIC_COMMIT_LIMIT"},409);
+    if (writes.length > 0) await commitAdministrativeMutation(c.env, scope, control, writes);
     if (Object.keys(rtdbMissed).length > 0) {
       await rtdbUpdate(c.env, "voterStatus", rtdbMissed).catch(() => {});
     }
@@ -697,6 +718,9 @@ export function registerVoterRoutes(app) {
   });
 
   app.post("/admin/correct-name", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode === "OPEN") return c.json({error: "Administrative roster changes require a non-open election."}, 409);
     const body = await c.req.json().catch(() => ({}));
     const { lvn, id, newName, reason, adminOverride, overrideReason } = body;
     const electionConfig = await getUnifiedConfig(c.env);
@@ -721,7 +745,7 @@ export function registerVoterRoutes(app) {
     if ((v.name || "") === cleanName) return c.json({ error: "Name is already the same." }, 409);
 
     const u = c.get("user");
-    await firestoreSet(c.env, `voters/${docId}`, { name: cleanName, nameKey: cleanName, nameCorrectedAtMs: Date.now() });
+    await commitAdministrativeMutation(c.env, scope, control, [buildSetWrite(c.env, `voters/${docId}`, { name: cleanName, nameKey: cleanName, nameCorrectedAtMs: Date.now() }, {currentDocument: {updateTime: v._updateTime}})]);
     await firestoreAdd(c.env, "nameCorrections", {
       voterId: docId,
       lvnLast4: v.lvnLast4 || "????",
@@ -751,9 +775,12 @@ export function registerVoterRoutes(app) {
   });
 
   app.post("/admin/manual-verifications/:id/approve", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode === "OPEN") return c.json({error: "Administrative roster changes require a non-open election."}, 409);
     const reqId = sanitizeInput(c.req.param("id") || "");
     const data = await firestoreGet(c.env, `manual_verifications/${encodeURIComponent(reqId)}`);
-    if (!data) return c.json({ error: "Verification request not found." }, 404);
+    if (!data?._updateTime) return c.json({ error: "Verification request not found or version unavailable." }, 404);
     if (data.status === "APPROVED") {
       return c.json({
         success: true,
@@ -779,7 +806,7 @@ export function registerVoterRoutes(app) {
     const encryptedLvn = encryptLVN(c.env, lvn);
     const u = c.get("user");
 
-    await firestoreCommit(c.env, [
+    await commitAdministrativeMutation(c.env, scope, control, [
       buildSetWrite(c.env, `voters/${hashedLVN}`, {
         lvnEncrypted: encryptedLvn,
         lvnLast4: lvn.slice(-4),
@@ -791,7 +818,7 @@ export function registerVoterRoutes(app) {
         codeHash: encryptedCode,
         hasVoted: false,
         addedAt: new Date().toISOString()
-      }, { merge: false }),
+      }, { merge: false, currentDocument:{exists:false} }),
       buildSetWrite(c.env, `manual_verifications/${encodeURIComponent(reqId)}`, {
         status: "APPROVED",
         approvedBy: u?.email || "admin",
@@ -799,7 +826,7 @@ export function registerVoterRoutes(app) {
         voterId: hashedLVN,
         issuedLvnEncrypted: encryptedLvn,
         issuedAccessCodeEncrypted: encryptedCode
-      })
+      }, {currentDocument:{updateTime:data._updateTime}})
     ]);
 
     await logAdminAction(c, "APPROVE_MANUAL_VERIFICATION", { verificationId: reqId, voterId: hashedLVN });

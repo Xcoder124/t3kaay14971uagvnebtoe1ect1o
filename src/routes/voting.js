@@ -1,3 +1,5 @@
+import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
+import { chainHeadPrecondition } from "../lib/chain-guards.js";
 import { assessResultOperation, resultWriteBlocked, selectInternalDashboard } from "../lib/result-safety.js";
 import { verifyChainCompleteness } from "../lib/chain-completeness.js";
 import { isBoundCandidateSnapshot, candidatePointerGuard } from "../lib/candidate-snapshot.js";
@@ -232,8 +234,10 @@ export function registerVotingRoutes(app) {
 
     const scope = await requireElectionScope(c.env).catch(() => null);
     if (!scope) return c.json({ error: "Election identity unavailable.", code: "ELECTION_ID_UNAVAILABLE" }, 503);
+    const control = await readElectionControl(c.env, scope).catch(() => null);
+    if (!control || control.mode !== "OPEN") return c.json({ error: "Election control is not open.", code: "ELECTION_CONTROL_UNAVAILABLE" }, 409);
     const unifiedConfig = await getUnifiedConfig(c.env);
-    if (unifiedConfig.electionId !== scope.electionId) return c.json({ error: "Election configuration changed. Retry." }, 409);
+    if (unifiedConfig.electionId !== scope.electionId || unifiedConfig.configVersion !== (scope.configVersion ?? 1)) return c.json({ error: "Election configuration changed. Retry." }, 409);
     if (u?.isMockElection === true || unifiedConfig.operational.isMockElection === true) {
       return c.json({ error: "Live voting disabled during mock election." }, 403);
     }
@@ -252,6 +256,7 @@ export function registerVotingRoutes(app) {
       firestoreGet(c.env, `voters/${hashedLVN}`)
     ]);
     if (!voter) return c.json({ error: "Voter not found." }, 404);
+    if (String(voter.grade) !== grade) return c.json({error:"Voter grade changed. Sign in again."},409);
 
     const authoritativeExpiresAtMs = activeSess && Number.isFinite(Number(activeSess.sessionExpiresAtMs))
       ? Number(activeSess.sessionExpiresAtMs)
@@ -259,7 +264,7 @@ export function registerVotingRoutes(app) {
 
     const preAuth = ElectionMgmt.authorizeBallotSubmission({
       config: unifiedConfig,
-      voter: { exists: true, grade, hasVoted: false, isTrap: voter.isTrap === true, isMissed: voter.isMissed === true },
+      voter: { exists: true, grade, hasVoted: false, isTrap: voter.isTrap === true, isMissed: voter.isMissed === true && voter.missedElectionId === scope.electionId },
       session: { expiresAtMs: authoritativeExpiresAtMs, isMockElection: u?.isMockElection === true },
       submissionMode: "OFFICIAL",
       nowMs: Date.now()
@@ -313,7 +318,7 @@ export function registerVotingRoutes(app) {
 
     try {
       await firestoreCommit(c.env, [
-        electionScopeGuard(c.env, scope),
+        ...ballotControlGuards(c.env, scope, control),
         candidatePointerGuard(c.env, candidateSnapshot),
         buildSetWrite(
           c.env,
@@ -331,7 +336,7 @@ export function registerVotingRoutes(app) {
           c.env,
           `_meta/${shardId}`,
           { electionId: scope.electionId, hash: currentHash, count: sequence, updatedAtMs: nowMs },
-          { merge: true, currentDocument: chainDoc?._updateTime ? { updateTime: chainDoc._updateTime } : { exists: false } }
+          { merge: true, currentDocument: chainHeadPrecondition(scope.electionId, shardId, chainDoc) }
         )
       ]);
     } catch (err) {
@@ -487,70 +492,10 @@ export function registerVotingRoutes(app) {
   });
 
   app.post("/admin/election/reset", requireAuth, requireRole("admin"), verifyCSRF, requireAdminKey, async (c) => {
-    const body = await c.req.json().catch(() => ({}));
-    if (sanitizeInput(body.confirmation || "") !== "DELETE ELECTION DATA") {
-      return c.json({ error: "Security Mismatch." }, 403);
-    }
-    const unified = await getUnifiedConfig(c.env);
-    if (unified.operational.isLive === true && unified.operational.isMockElection !== true) {
-      return c.json({ error: "Stop the election before resetting election data." }, 409);
-    }
-    const u = c.get("user");
-    await firestoreSet(c.env, `immutable_audit/reset_${Date.now()}`, {
-      event: "ELECTION_RESET",
-      adminEmail: u?.email || "unknown",
-      ip: getClientIp(c),
-      timestampMs: Date.now()
-    }, false);
-
-    const votedVoters = await firestoreRunQuery(c.env, "voters", { where: [["hasVoted", "==", true]] });
-    if (votedVoters.length > 0) {
-      await firestoreCommit(
-        c.env,
-        votedVoters.map((v) =>
-          buildSetWrite(c.env, `voters/${v._docId}`, { hasVoted: false }, {
-            merge: true,
-            deleteFields: ["votedAt", "votedAtMs", "receipt", "lastBallotId", "ballotCommit"]
-          })
-        )
-      );
-    }
-
-    for (const col of ["votes", "results", "_meta", "used_nonces", "receipt_recovery", "qr_recoveries", "qr_credentials", "qr_cred_by_voter"]) {
-      await firestoreDeleteCollection(c.env, col);
-    }
-    await deleteAllRecovery(c.env);
-    const emptyDashboard = { stats: { total: 0, voted: 0, percentage: 0, grades: {} }, leaderboard: {}, updatedAtMs: Date.now() };
-    await Promise.all([
-      rtdbRemove(c.env, "voterStatus").catch(() => {}),
-      rtdbRemove(c.env, "activeSessions").catch(() => {}),
-      rtdbRemove(c.env, "deviceTracking").catch(() => {}),
-      firestoreSet(c.env, "aggregates/dashboard", emptyDashboard, false),
-      r2PutJson(c.env, "public/results_public.json", emptyDashboard)
-    ]);
-
-    await logAdminAction(c, "ELECTION_RESET", { success: true });
-    return c.json({ success: true, message: "Election system successfully reset." });
+    return c.json({success:false,code:"ELECTION_MAINTENANCE_REQUIRED",error:"Operation restricted until coordinated maintenance is implemented."},409);
   });
 
   app.post("/admin/privacy/scrub", requireAuth, requireSuperAdmin, verifyCSRF, async (c) => {
-    const unified = await getUnifiedConfig(c.env);
-    if (unified.operational.isLive === true) {
-      return c.json({ error: "Stop the election before running the privacy scrub." }, 409);
-    }
-    const voters = await firestoreList(c.env, "voters");
-    const toScrub = voters.filter((v) => v.lastBallotId !== undefined || v.receipt !== undefined);
-    if (toScrub.length > 0) {
-      await firestoreCommit(
-        c.env,
-        toScrub.map((v) =>
-          buildSetWrite(c.env, `voters/${v._docId}`, {}, { merge: true, deleteFields: ["lastBallotId", "receipt"] })
-        )
-      );
-    }
-    await firestoreDeleteCollection(c.env, "receipt_recovery");
-    await deleteAllRecovery(c.env);
-    await logAdminAction(c, "PRIVACY_SCRUB", { scrubbed: toScrub.length });
-    return c.json({ success: true, votersScrubbed: toScrub.length });
+    return c.json({success:false,code:"ELECTION_MAINTENANCE_REQUIRED",error:"Operation restricted until coordinated maintenance is implemented."},409);
   });
 }

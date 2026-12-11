@@ -1,3 +1,5 @@
+import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
+import { buildSetWrite } from "../lib/firebase.js";
 import { publishBoundCandidateSnapshot } from "../lib/candidate-snapshot.js";
 import { requireElectionScope } from "../lib/election-scope.js";
 import { firestoreGet, firestoreList, firestoreSet, rtdbGet } from "../lib/firebase.js";
@@ -102,6 +104,9 @@ export function registerCandidateRoutes(app) {
   });
 
   app.post("/admin/add-party", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode !== "SETUP") return c.json({error: "Candidate changes require SETUP mode."}, 409);
     const body = await c.req.json().catch(() => ({}));
     const raw = Array.isArray(body.candidates) ? body.candidates : [];
     const fallbackOrg = sanitizeInput(body.organization || "");
@@ -146,30 +151,33 @@ export function registerCandidateRoutes(app) {
       changed.add(pos);
     }
 
-    await Promise.all([...changed].map((pos) => firestoreSet(c.env, `candidates/${pos}`, { options: byPos[pos] })));
+    await commitAdministrativeMutation(c.env, scope, control, [...changed].map(pos => buildSetWrite(c.env, `candidates/${pos}`, {options: byPos[pos]})));
     await logAdminAction(c, "ADD_PARTY", { positions: [...changed] });
     await createAlert(c.env, "candidate_sync", "minor", "📢 Candidate Update Needed", "New candidates added but not published.", {}, 24 * 60 * 60 * 1000);
     return c.json({ success: true });
   });
 
   app.post("/admin/delete", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode !== "SETUP") return c.json({error: "Candidate changes require SETUP mode."}, 409);
     const body = await c.req.json().catch(() => ({}));
     const position = sanitizeInput(body.position || "");
     const candidateId = sanitizeInput(body.candidateId || "");
     const partyName = sanitizeInput(body.partyName || "").toUpperCase();
     if (partyName) {
       const docs = await firestoreList(c.env, "candidates");
-      await Promise.all(docs.map((d) => {
+      await commitAdministrativeMutation(c.env, scope, control, docs.flatMap((d) => {
         const next = (d.options || []).filter((x) => String(x.party || "").toUpperCase() !== partyName);
-        return next.length !== (d.options || []).length ? firestoreSet(c.env, `candidates/${d._docId}`, { options: next }) : Promise.resolve();
+        return next.length !== (d.options || []).length ? [buildSetWrite(c.env, `candidates/${d._docId}`, { options: next })] : [];
       }));
       await logAdminAction(c, "DELETE_PARTY", { partyName });
       return c.json({ success: true });
     }
-    if (position && candidateId) {
+    if (position && candidateId && ALL_POSITIONS.includes(position)) {
       const doc = await firestoreGet(c.env, `candidates/${position}`);
       const next = (doc?.options || []).filter((x) => String(x.id) !== candidateId);
-      await firestoreSet(c.env, `candidates/${position}`, { options: next });
+      await commitAdministrativeMutation(c.env, scope, control, [buildSetWrite(c.env, `candidates/${position}`, {options: next})]);
       await logAdminAction(c, "DELETE_CANDIDATE", { position, candidateId });
       return c.json({ success: true });
     }
@@ -177,17 +185,19 @@ export function registerCandidateRoutes(app) {
   });
 
   app.post("/admin/publish/candidates", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode !== "SETUP") return c.json({error: "Candidate changes require SETUP mode."}, 409);
     const rtdbStatus = await rtdbGet(c.env, "status").catch(() => ({}));
     const body = await c.req.json().catch(() => ({}));
     if (rtdbStatus?.isLive === true && body.allowWhileLive !== true) {
       return c.json({ error: "Candidates are locked while the election is live. Send allowWhileLive:true to override." }, 409);
     }
-    const scope = await requireElectionScope(c.env);
     const docs = await firestoreList(c.env, "candidates");
     const payload = Object.fromEntries(ALL_POSITIONS.map((p) => [p, []]));
     for (const d of docs) if (payload[d._docId]) payload[d._docId] = d.options || [];
     const lastUpdated = new Date().toISOString();
-    const snapshot = await publishBoundCandidateSnapshot(c.env, payload, lastUpdated, scope);
+    const snapshot = await publishBoundCandidateSnapshot(c.env, payload, lastUpdated, scope, control);
 
     await Promise.all([
       r2PutJson(c.env, "public/candidates_static.json", snapshot),

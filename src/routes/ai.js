@@ -1,3 +1,5 @@
+import { requireElectionScope } from "../lib/election-scope.js";
+import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
 import crypto from "node:crypto";
 import ElectionMgmt from "../lib/election-management.js";
 import {
@@ -66,7 +68,11 @@ export function registerAiRoutes(app) {
       return c.json({ error: "Too many AI registration requests. Please slow down." }, 429);
     }
 
+    const scope = await requireElectionScope(c.env);
+    const control = await readElectionControl(c.env, scope);
+    if (control.mode === "OPEN") return c.json({error:"Registration requires a non-open election."},409);
     const config = await getUnifiedConfig(c.env);
+    if (config.electionId !== scope.electionId) return c.json({error:"Election changed."},409);
     if (config.operational?.isLive === true && c.env.AI_ADD_VOTERS_WHILE_LIVE !== "true") {
       return c.json({ error: "Voter registration is closed while the election is live." }, 409);
     }
@@ -153,7 +159,7 @@ export function registerAiRoutes(app) {
       }
 
       if (writes.length > 0) {
-        await firestoreCommit(c.env, writes);
+        await commitAdministrativeMutation(c.env, scope, control, writes);
         if (c.env.EBOTO_CACHE) {
           await c.env.EBOTO_CACHE.delete("voters_static_cache").catch(() => {});
         }

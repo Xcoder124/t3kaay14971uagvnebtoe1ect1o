@@ -1,3 +1,4 @@
+import { buildAdministrativeCommit, readElectionControl, validateControl } from "./election-control.js";
 // Internal catalog version binding. This is not an external trust anchor.
 import crypto from 'node:crypto';
 import { stableStringify } from './crypto.js';
@@ -19,8 +20,11 @@ export function candidatePointerGuard(env,snapshot){
   return {verify:firestoreDocName(env,'app_config/candidates_static'),currentDocument:{updateTime:snapshot._updateTime}};
 }
 // Persist the versioned catalog and current pointer atomically, preserving prior versions.
-export async function publishBoundCandidateSnapshot(env,payload,lastUpdated,scope){
+export async function publishBoundCandidateSnapshot(env,payload,lastUpdated,scope,control){
   scope=scope||await requireElectionScope(env);
+  control=control||await readElectionControl(env,scope);
+  validateControl(control,scope.electionId);
+  if(control.mode!=="SETUP")throw new Error("CANDIDATE_SETUP_REQUIRED");
   const snapshot={electionId:scope.electionId,candidateVersion:candidateVersion(scope.electionId,payload),payload,lastUpdated};
   const path=candidateArchivePath(scope.electionId,snapshot.candidateVersion);
   const [existing,pointer]=await Promise.all([firestoreGet(env,path),firestoreGet(env,'app_config/candidates_static')]);
@@ -28,6 +32,6 @@ export async function publishBoundCandidateSnapshot(env,payload,lastUpdated,scop
   const writes=[electionScopeGuard(env,scope),existing?{verify:firestoreDocName(env,path),currentDocument:{updateTime:existing._updateTime}}:buildSetWrite(env,path,snapshot,{merge:false,currentDocument:{exists:false}})];
   if(pointer&&!pointer._updateTime)throw new Error('Candidate pointer version unavailable');
   writes.push(buildSetWrite(env,'app_config/candidates_static',snapshot,{merge:false,currentDocument:pointer?{updateTime:pointer._updateTime}:{exists:false}}));
-  await firestoreCommit(env,writes);
+  await firestoreCommit(env,buildAdministrativeCommit(env,scope,control,writes.slice(1)));
   return snapshot;
 }

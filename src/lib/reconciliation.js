@@ -1,3 +1,5 @@
+import {readElectionControl} from "./election-control.js";
+import {chainSlotsFromSnapshot} from "./chain-guards.js";
 import { isBoundCandidateSnapshot, candidateArchivePath } from "./candidate-snapshot.js";
 import { firestoreSnapshotAnchor, firestoreGet, firestoreList, firestoreRunQuery } from './firebase.js';
 import { validElectionId } from './election-scope.js';
@@ -13,7 +15,7 @@ export async function loadChainSnapshot(env) {
   return {electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==="string"&&h._docId.startsWith("chain_")),snapshotComplete:true};
 }
 
-export async function loadReconciliationSnapshot(env) {
+export async function loadReconciliationSnapshot(env,{includeFence=false}={}) {
   const {document:scope,readTime}=await firestoreSnapshotAnchor(env,'settings/electionStatus');
   if (!validElectionId(scope?.electionId)) throw new Error('ELECTION_ID_UNAVAILABLE');
   const opts={readTime};
@@ -26,7 +28,9 @@ export async function loadReconciliationSnapshot(env) {
   ]);
   const candidateArchive=isBoundCandidateSnapshot(candidateSnapshot,scope.electionId)
     ? await firestoreGet(env,candidateArchivePath(scope.electionId,candidateSnapshot.candidateVersion),opts):null;
-  return {candidateArchive,electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==='string' && h._docId.startsWith('chain_')),candidateSnapshot,aggregate,voters,snapshotComplete:true};
+  const result={candidateArchive,electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==='string' && h._docId.startsWith('chain_')),candidateSnapshot,aggregate,voters,snapshotComplete:true};
+  if(includeFence){result.scope=scope;result.control=await readElectionControl(env,scope,opts);result.chainSlots=chainSlotsFromSnapshot(scope.electionId,result.heads,{snapshotComplete:true});}
+  return result;
 }
 
 export function reconcileSnapshot(input) {
