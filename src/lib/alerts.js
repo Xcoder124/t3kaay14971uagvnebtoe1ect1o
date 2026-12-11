@@ -1,7 +1,6 @@
 import { firestoreAdd, firestoreCommit, firestoreGet, firestoreRunQuery, firestoreSet, buildSetWrite, rtdbSet } from "./firebase.js";
 import { invalidate, memo } from "./cache.js";
 import { toMillis } from "./crypto.js";
-import { invalidate } from "./cache.js";
 
 export const ALERT_FIX_INSTRUCTIONS = {
   candidate_sync: {
@@ -59,10 +58,10 @@ export const ALERT_FIX_INSTRUCTIONS = {
   }
 };
 
-
 async function pushActiveAlertsToRtdb(env) {
   try {
     invalidate("alerts:");
+    invalidate("admin:alerts");
     const active = await getActiveAlerts(env, { bypassCache: true });
     await rtdbSet(env, "alerts/active", {
       items: active,
@@ -95,7 +94,7 @@ export async function createAlert(env, type, level, title, message, meta = {}, e
     };
     if (expiresInMs) alertData.expiresAtMs = now + expiresInMs;
     await firestoreSet(env, `system_alerts/${encodeURIComponent(type)}`, alertData, false);
-    invalidate("admin:alerts");
+    await pushActiveAlertsToRtdb(env);
     return type;
   } catch (e) {
     console.error("[ALERT] createAlert failed:", e.message);
@@ -135,7 +134,7 @@ export async function clearResolvedAlerts(env, type) {
         }).catch(() => {})
       )
     ]);
-    invalidate("admin:alerts");
+    await pushActiveAlertsToRtdb(env);
     return docs.length;
   } catch (e) {
     console.error("[ALERT] clearResolvedAlerts failed:", e.message);
@@ -200,7 +199,7 @@ export async function dismissAlert(env, alertId, adminId = "system", actorRole =
       dismissedBy: adminId
     })
   ]);
-  invalidate("admin:alerts");
+  await pushActiveAlertsToRtdb(env);
   return { success: true };
 }
 
@@ -211,7 +210,7 @@ export async function acknowledgeAlert(env, alertId) {
     acknowledged: true,
     acknowledgedAtMs: Date.now()
   });
-  invalidate("admin:alerts");
+  await pushActiveAlertsToRtdb(env);
   return { success: true };
 }
 
