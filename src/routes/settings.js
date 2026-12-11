@@ -1,6 +1,7 @@
+import { startElectionBaseline, BaselineError } from "../lib/election-baseline.js";
 import { publishLifecycleProjection } from "../lib/versioned-projection.js";
 import { requireElectionScope } from "../lib/election-scope.js";
-import { readElectionControl, buildLifecycleCommit, buildControlInitialization } from "../lib/election-control.js";
+import { readElectionControl, buildLifecycleCommit, buildControlInitialization, commitAdministrativeMutation } from "../lib/election-control.js";
 import { requireSuperAdmin } from "../middleware/auth.js";
 import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
 import { invalidate, memo } from "../lib/cache.js";
@@ -32,8 +33,8 @@ export async function repairLifecycleProjection(env) {
   return publishLifecycleProjection(env,scope,cfg,ElectionMgmt.deriveElectionLifecycle(cfg,Date.now()));
 }
 
-async function getActiveSessionCount(env) {
-  const sessions = await rtdbGet(env, "activeSessions").catch(() => ({}));
+async function getActiveSessionCount(env,electionId) {
+  const sessions = await rtdbGet(env, `activeSessionsByElection/${electionId}`).catch(() => ({}));
   if (!sessions || typeof sessions !== "object") return 0;
   const now = Date.now();
   let count = 0;
@@ -103,11 +104,8 @@ export function registerSettingsRoutes(app) {
   });
 
   app.get("/admin/election/state", requireAuth, requireRole("admin"), async (c) => {
-    const [config, inst, activeSessionCount] = await Promise.all([
-      getUnifiedConfig(c.env),
-      firestoreGet(c.env, "settings/institutionProfile"),
-      getActiveSessionCount(c.env)
-    ]);
+    const config=await getUnifiedConfig(c.env);
+    const [inst,activeSessionCount]=await Promise.all([firestoreGet(c.env,"settings/institutionProfile"),getActiveSessionCount(c.env,config.electionId)]);
     const nowMs = Date.now();
     const lifecycle = ElectionMgmt.deriveElectionLifecycle(config, nowMs);
     c.header("Cache-Control", "no-store");
@@ -129,17 +127,21 @@ export function registerSettingsRoutes(app) {
 
   app.post("/admin/settings/institution", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const current = (await firestoreGet(c.env, "settings/institutionProfile")) || {};
+    const scope=await requireElectionScope(c.env);
+    if(body.electionId!==scope.electionId)return c.json({error:"Election changed. Refresh before saving institution settings.",code:"STALE_CONFIG"},409);
+    const control=await readElectionControl(c.env,scope);
+    const stored=await firestoreGet(c.env,"settings/institutionProfile");
+    const current=stored||{};
     const u = c.get("user");
     const next = {
       profile: { ...(current.profile || {}), ...(body.profile || {}) },
       branding: { ...(current.branding || {}), ...(body.branding || {}) },
       organizations: Array.isArray(body.organizations) ? body.organizations : (current.organizations || []),
-      setupWizard: body.setupWizard ? { ...(current.setupWizard || {}), ...body.setupWizard } : (current.setupWizard || null),
+      setupWizard: body.setupWizard ? { ...(current.setupWizard?.electionId===scope.electionId?current.setupWizard:{}), ...body.setupWizard,electionId:scope.electionId } : (current.setupWizard || null),
       updatedAt: new Date().toISOString(),
       updatedBy: u?.email || u?.uid || "admin"
     };
-    await firestoreSet(c.env, "settings/institutionProfile", next);
+    await commitAdministrativeMutation(c.env,scope,control,[buildSetWrite(c.env,"settings/institutionProfile",next,{currentDocument:stored?{updateTime:stored._updateTime}:{exists:false}})]);
     await logAdminAction(c, "UPDATE_INSTITUTION_PROFILE", { schoolName: next.profile?.schoolName });
     return c.json({ success: true, ...next });
   });
@@ -158,10 +160,11 @@ export function registerSettingsRoutes(app) {
       if (expectedConfigVersion != null && Number(expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
       }
-      const activeSessionCount = await getActiveSessionCount(c.env);
+      const activeSessionCount = await getActiveSessionCount(c.env,scope.electionId);
       const check = ElectionMgmt.validateOperationalUpdate(current, { isLive, isPaused, isQueue }, { activeSessionCount, nowMs: Date.now() });
       if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
+      if(scope.previousElectionId && check.nextOperational?.isQueue === true) return c.json({error:"Queue requires election-scoped client integration.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},409);
       const nextVersion = current.configVersion + 1;
       const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
@@ -190,7 +193,7 @@ export function registerSettingsRoutes(app) {
         ? body.votingTimeLimitMinutes
         : (body.voterTime !== undefined && body.voterTime !== "" ? Number(body.voterTime) : undefined);
 
-      const activeSessionCount = await getActiveSessionCount(c.env);
+      const activeSessionCount = await getActiveSessionCount(c.env,scope.electionId);
       const check = ElectionMgmt.validateOperationalUpdate(
         current,
         {
@@ -206,6 +209,7 @@ export function registerSettingsRoutes(app) {
       );
       if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
+      if(scope.previousElectionId && check.nextOperational?.isQueue === true) return c.json({error:"Queue requires election-scoped client integration.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},409);
       const nextVersion = current.configVersion + 1;
       const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
@@ -227,8 +231,20 @@ export function registerSettingsRoutes(app) {
   });
 
 
-  app.post("/admin/election/new-session", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    return c.json({success:false,code:"ELECTION_MAINTENANCE_REQUIRED",error:"Operation restricted until coordinated maintenance is implemented."},409);
+  app.post("/admin/election/new-session", requireAuth, requireSuperAdmin, verifyCSRF, async (c) => {
+    const body=await c.req.json().catch(()=>({}));
+    try {
+      const u=c.get("user");
+      const result=await startElectionBaseline(c.env,body,u?.uid||u?.email);
+      invalidate();
+      let mirrorUpdated=true;
+      try { await repairLifecycleProjection(c.env); } catch { mirrorUpdated=false; }
+      return c.json({success:true,...result,mirrorUpdated});
+    } catch(err) {
+      if(err instanceof BaselineError)return c.json({success:false,code:err.code,error:err.code,details:err.details},err.httpStatus);
+      console.error("[BASELINE] commit or retrieval unconfirmed",err?.message);
+      return c.json({success:false,code:"BASELINE_OUTCOME_UNCONFIRMED",error:"Refresh election settings before retrying. No successful outcome was confirmed."},409);
+    }
   });
 
   app.post("/admin/settings/schedule", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {

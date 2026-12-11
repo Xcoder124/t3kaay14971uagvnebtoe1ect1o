@@ -1,3 +1,4 @@
+import { sessionMatchesElection } from "../lib/election-baseline.js";
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
 import { assessResultOperation, selectInternalDashboard } from "../lib/result-safety.js";
@@ -216,6 +217,7 @@ export function registerVotingRoutes(app) {
     const snap = await firestoreGet(c.env, `voters/${u.uid}`);
     c.header("Cache-Control", "no-store");
     const scope = await requireElectionScope(c.env);
+    if (!sessionMatchesElection(u,scope.electionId)) return c.json({error:"Election session changed. Sign in again.",code:"ELECTION_SESSION_CHANGED"},409);
     const state = participation(snap, scope.electionId);
     if (state === "UNCLASSIFIED") return c.json({ error: "Legacy participation requires reconciliation.", code: "PARTICIPATION_UNCLASSIFIED" }, 409);
     return c.json({ recorded: state === "VOTED", participation: state, electionId: scope.electionId });
@@ -235,6 +237,7 @@ export function registerVotingRoutes(app) {
 
     const scope = await requireElectionScope(c.env).catch(() => null);
     if (!scope) return c.json({ error: "Election identity unavailable.", code: "ELECTION_ID_UNAVAILABLE" }, 503);
+    if (!sessionMatchesElection(u,scope.electionId)) return c.json({error:"Election session changed. Sign in again.",code:"ELECTION_SESSION_CHANGED"},409);
     const control = await readElectionControl(c.env, scope).catch(() => null);
     if (!control || control.mode !== "OPEN") return c.json({ error: "Election control is not open.", code: "ELECTION_CONTROL_UNAVAILABLE" }, 409);
     const unifiedConfig = await getUnifiedConfig(c.env,{scope});
@@ -253,7 +256,7 @@ export function registerVotingRoutes(app) {
     const hashedLVN = u.uid;
     const grade = String(u.grade);
     const [activeSess, voter] = await Promise.all([
-      rtdbGet(c.env, `activeSessions/${hashedLVN}`).catch(() => null),
+      rtdbGet(c.env, `activeSessionsByElection/${scope.electionId}/${hashedLVN}`).catch(() => null),
       firestoreGet(c.env, `voters/${hashedLVN}`)
     ]);
     if (!voter) return c.json({ error: "Voter not found." }, 404);
@@ -359,7 +362,7 @@ export function registerVotingRoutes(app) {
 
     const postTasks = [
       rtdbSet(c.env, `voterStatus/${hashedLVN}`, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
-      rtdbRemove(c.env, `activeSessions/${hashedLVN}`).catch(() => {})
+      rtdbRemove(c.env, `activeSessionsByElection/${scope.electionId}/${hashedLVN}`).catch(() => {})
     ];
     if (unifiedConfig.operational.isQueue === true) {
       postTasks.push(releaseQueueSlot(c.env, hashedLVN, grade));

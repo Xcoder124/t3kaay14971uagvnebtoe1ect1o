@@ -1,3 +1,4 @@
+import {validElectionId} from "../lib/election-scope.js";
 import crypto from "node:crypto";
 import { setCookie, deleteCookie, getCookie } from "hono/cookie";
 import {
@@ -176,7 +177,7 @@ export function registerAuthRoutes(app) {
       try {
         const d = await verifyJwtHS256(token, c.env.JWT_SECRET);
         if (d?.jti) await revokeJti(c.env, d.jti);
-        if (d?.uid) await rtdbRemove(c.env, `activeSessions/${d.uid}`).catch(() => {});
+        if (d?.uid && d.role === "voter" && validElectionId(d.electionId)) await rtdbRemove(c.env, `activeSessionsByElection/${d.electionId}/${d.uid}`).catch(() => {});
       } catch {}
     }
     deleteCookie(c, "__session", { path: "/", secure: true, sameSite: "None" });

@@ -1,3 +1,4 @@
+import { scopedLoginVoter } from "../lib/election-baseline.js";
 import { rosterIdentity, rosterMatches, rosterCacheKey } from "../lib/versioned-projection.js";
 import { controlGuard } from "../lib/election-control.js";
 import { firestoreSnapshotAnchor } from "../lib/firebase.js";
@@ -202,9 +203,9 @@ export function registerVoterRoutes(app) {
     }
 
     const deviceFingerprint = getAssistedDeviceFingerprint(c);
-    const [deviceDoc, unifiedConfig, assistedSession, voter] = await Promise.all([
-      rtdbGet(c.env, `deviceTracking/${deviceFingerprint}`).catch(() => null),
-      getUnifiedConfig(c.env),
+    const unifiedConfig=await getUnifiedConfig(c.env);
+    const [deviceDoc, assistedSession, voter] = await Promise.all([
+      rtdbGet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}`).catch(() => null),
       resolveAssistedDeviceForRequest(c).catch(() => null),
       firestoreGet(c.env, `voters/${hashedLVN}`)
     ]);
@@ -231,7 +232,10 @@ export function registerVoterRoutes(app) {
     }
     await clearFailedLoginKV(c.env, hashedLVN);
 
-    if (voter.isMissed === true) return c.json({ error: "Voting Session Expired: You missed the cutoff time." }, 403);
+    let loginVoter;
+    try { loginVoter=scopedLoginVoter(voter,unifiedConfig.electionId); }
+    catch { return c.json({error:"Legacy participation requires reconciliation.",code:"PARTICIPATION_UNCLASSIFIED"},409); }
+    if (loginVoter.isMissed === true) return c.json({ error: "Voting Session Expired: You missed the cutoff time." }, 403);
 
     const isMockElectionLogin = unifiedConfig.operational.isMockElection === true;
     if (voter.isTrap === true) {
@@ -240,7 +244,7 @@ export function registerVoterRoutes(app) {
         const csrfToken = crypto.randomBytes(32).toString("hex");
         const jti = crypto.randomBytes(16).toString("hex");
         const sessionToken = await signJwtHS256(
-          { uid: hashedLVN, grade: voter.grade, role: "voter", csrfToken, jti, isMockElection: true },
+          { uid: hashedLVN, grade: voter.grade, role: "voter", csrfToken, jti, electionId: unifiedConfig.electionId, isMockElection: true },
           c.env.JWT_SECRET,
           3600
         );
@@ -253,7 +257,7 @@ export function registerVoterRoutes(app) {
 
     const nowMs = Date.now();
     const isQueue = unifiedConfig.operational.isQueue === true;
-    const loginAuth = ElectionMgmt.authorizeVoterLogin({ config: unifiedConfig, voter: { exists: true, ...voter }, nowMs });
+    const loginAuth = ElectionMgmt.authorizeVoterLogin({ config: unifiedConfig, voter: { exists: true, ...loginVoter }, nowMs });
     if (!loginAuth.allowed) {
       if (loginAuth.code === "ALREADY_VOTED") {
         if (isQueue && (voter.grade || unifiedConfig.operational.activeGrade)) {
@@ -270,10 +274,10 @@ export function registerVoterRoutes(app) {
     }
 
     if (!deviceLvns.includes(hashedLVN)) {
-      await rtdbSet(c.env, `deviceTracking/${deviceFingerprint}/${hashedLVN}`, nowMs).catch(() => {});
+      await rtdbSet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}/${hashedLVN}`, nowMs).catch(() => {});
     }
 
-    const existingSession = await rtdbGet(c.env, `activeSessions/${hashedLVN}`).catch(() => null);
+    const existingSession = await rtdbGet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`).catch(() => null);
     const limitMinutes = unifiedConfig.operational.votingTimeLimitMinutes || ElectionMgmt.DEFAULT_VOTING_TIME_LIMIT_MINUTES;
     let sessionStartedAtMs = nowMs;
     let sessionExpiresAtMs = nowMs + limitMinutes * 60 * 1000;
@@ -284,13 +288,13 @@ export function registerVoterRoutes(app) {
       sessionStartedAtMs = Number(existingSession.startedAt) || nowMs;
       sessionExpiresAtMs = Number(existingSession.sessionExpiresAtMs);
     }
-    await rtdbSet(c.env, `activeSessions/${hashedLVN}`, { startedAt: sessionStartedAtMs, lastSeenAt: nowMs, sessionExpiresAtMs });
+    await rtdbSet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`, { electionId: unifiedConfig.electionId, startedAt: sessionStartedAtMs, lastSeenAt: nowMs, sessionExpiresAtMs });
 
     const csrfToken = crypto.randomBytes(32).toString("hex");
     const jti = crypto.randomBytes(16).toString("hex");
     const ttl = Math.max(60, Math.ceil((sessionExpiresAtMs - nowMs) / 1000) + 300);
     const sessionToken = await signJwtHS256(
-      { uid: hashedLVN, grade: voter.grade, role: "voter", csrfToken, jti, sessionExpiresAtMs, queueBypass: hasQueueBypassDevice },
+      { uid: hashedLVN, grade: voter.grade, role: "voter", csrfToken, jti, electionId: unifiedConfig.electionId, sessionExpiresAtMs, queueBypass: hasQueueBypassDevice },
       c.env.JWT_SECRET,
       ttl
     );
@@ -299,6 +303,7 @@ export function registerVoterRoutes(app) {
     const ad = assistedSession?.data || null;
     return c.json({
       success: true,
+      electionId: unifiedConfig.electionId,
       name: voter.name,
       grade: voter.grade,
       section: voter.section || "",

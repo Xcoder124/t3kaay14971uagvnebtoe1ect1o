@@ -254,10 +254,10 @@ export function registerDiagnosticsRoutes(app) {
 
   app.get("/api/admin/system-health/readings", requireAuth, requireRole("admin"), async (c) => {
     const t0 = Date.now();
-    const [config, fsProbe, rtdbSessions, cfStatus] = await Promise.all([
-      getUnifiedConfig(c.env).catch(() => ({ operational: {} })),
+    const config=await getUnifiedConfig(c.env).catch(() => ({operational:{}}));
+    const [fsProbe, rtdbSessions, cfStatus] = await Promise.all([
       memo("health:fs_probe", 60_000, () => firestoreGet(c.env, "settings/electionStatus").then(() => ({ ok: true, ms: Date.now() - t0 })).catch(() => ({ ok: false, ms: Date.now() - t0 }))),
-      rtdbGet(c.env, "activeSessions").catch(() => null),
+      config.electionId ? rtdbGet(c.env, `activeSessionsByElection/${config.electionId}`).catch(() => null) : Promise.resolve(null),
       getCloudflareProviderStatus(c.env)
     ]);
 
@@ -377,9 +377,10 @@ export function registerDiagnosticsRoutes(app) {
     const dayStart = new Date(Date.now() - 24 * 3600_000).toISOString();
     const endTime = now.toISOString();
 
+    const config=await getUnifiedConfig(c.env).catch(()=>null);
     const [fxRate, rtdbSessions, votersCnt, votesCnt, candsCnt, auditCnt] = await Promise.all([
       getUsdToPhpRate(c.env),
-      rtdbGet(c.env, "activeSessions").catch(() => ({})),
+      config?.electionId ? rtdbGet(c.env, `activeSessionsByElection/${config.electionId}`).catch(() => ({})) : Promise.resolve({}),
       firestoreCount(c.env, "voters").catch(() => 0),
       firestoreCount(c.env, "votes").catch(() => 0),
       firestoreCount(c.env, "candidates").catch(() => 0),
