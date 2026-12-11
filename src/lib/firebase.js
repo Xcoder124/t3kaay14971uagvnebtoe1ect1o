@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { trackedRead } from "./read-telemetry.js";
 import { markQuotaExhausted, recordFirestoreRead } from "./cache.js";
 
@@ -68,7 +69,19 @@ export async function verifyJwtHS256(token, secret) {
   return payload;
 }
 
+const oauthContext = new AsyncLocalStorage();
+export function withOAuthContext(fn) { return oauthContext.run(new Map(), fn); }
 export async function getGoogleAccessToken(env, extraScopes = []) {
+  const context = oauthContext.getStore();
+  if (!context) return loadGoogleAccessToken(env, extraScopes);
+  const key = JSON.stringify([env.FIREBASE_PROJECT_ID, env.FIREBASE_CLIENT_EMAIL, extraScopes]);
+  if (context.has(key)) return context.get(key);
+  const pending = loadGoogleAccessToken(env, extraScopes);
+  context.set(key, pending);
+  try { return await pending; }
+  catch (error) { context.delete(key); throw error; }
+}
+async function loadGoogleAccessToken(env, extraScopes = []) {
   const cacheKey = extraScopes.length ? `google_oauth_${extraScopes.join("_")}` : "google_oauth_access_token";
   if (env.EBOTO_CACHE) {
     const cached = await env.EBOTO_CACHE.get(cacheKey);

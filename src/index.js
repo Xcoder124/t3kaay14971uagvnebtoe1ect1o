@@ -1,3 +1,4 @@
+import { withOAuthContext } from "./lib/firebase.js";
 import { withReadTelemetry, logReadTelemetry } from "./lib/read-telemetry.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -69,7 +70,7 @@ app.use("*", async (c, next) => {
 app.use("*", async (c, next) => {
   const start = Date.now();
   await withReadTelemetry(async (meter) => {
-    try { await runWithRouteContext(c.req.path, () => next()); }
+    try { await runWithRouteContext(c.req.path, () => withOAuthContext(() => next())); }
     finally {
       const route = telemetryRoute(c.req.method, c.req.path);
       logReadTelemetry(meter, c.req.method, route, c.res?.status || 500, start);
@@ -187,7 +188,7 @@ export default {
     ctx.waitUntil(withReadTelemetry(async (meter) => {
       const start = Date.now();
       let status = 200;
-      try { await runWithRouteContext("_scheduled", () => runScheduledCleanup(env, event.scheduledTime)); }
+      try { await runWithRouteContext("_scheduled", () => withOAuthContext(() => runScheduledCleanup(env, event.scheduledTime))); }
       catch (error) { status = 500; throw error; }
       finally { logReadTelemetry(meter, "CRON", "_scheduled", status, start); }
     }));

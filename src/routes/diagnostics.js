@@ -92,6 +92,7 @@ async function queryCloudMonitoringMetric(token, projectId, filter, startTime, e
   url.searchParams.set("aggregation.alignmentPeriod", "3600s");
   url.searchParams.set("aggregation.perSeriesAligner", "ALIGN_SUM");
   const res = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 403) { const error = new Error("Monitoring access denied"); error.monitoringDenied = true; throw error; }
   if (!res.ok) return null;
   const data = await res.json();
   let total = 0;
@@ -394,7 +395,10 @@ export function registerDiagnosticsRoutes(app) {
     let fsDeletes = 0;
     let source = "Cloudflare Worker + Firebase REST Telemetry";
 
+    const monitoringBackoffKey = `monitoring_denied:${c.env.FIREBASE_PROJECT_ID}`;
+    const monitoringBlocked = c.env.EBOTO_CACHE && await c.env.EBOTO_CACHE.get(monitoringBackoffKey).catch(() => null);
     try {
+      if (!monitoringBlocked) {
       const token = await getGoogleAccessToken(c.env, [
         "https://www.googleapis.com/auth/monitoring.read"
       ]);
@@ -409,8 +413,12 @@ export function registerDiagnosticsRoutes(app) {
         fsDeletes = mDeletes ?? 0;
         source = "Google Cloud Monitoring + Cloudflare R2";
       }
-    } catch {
-      // Monitoring API scope optional; use REST counts
+      }
+    } catch (error) {
+      if (error.monitoringDenied && c.env.EBOTO_CACHE) {
+        await c.env.EBOTO_CACHE.put(monitoringBackoffKey, "1", { expirationTtl: 300 }).catch(() => {});
+      }
+      // Monitoring API scope optional; use REST counts.
     }
 
     let r2Bytes = 0;
