@@ -1,3 +1,4 @@
+import { participation } from "../lib/participation.js";
 import { requireElectionScope, electionScopeGuard, classifyBallots } from "../lib/election-scope.js";
 import crypto from "node:crypto";
 import {
@@ -278,7 +279,10 @@ export function registerVotingRoutes(app) {
     const u = c.get("user");
     const snap = await firestoreGet(c.env, `voters/${u.uid}`);
     c.header("Cache-Control", "no-store");
-    return c.json({ recorded: !!(snap && snap.hasVoted === true) });
+    const scope = await requireElectionScope(c.env);
+    const state = participation(snap, scope.electionId);
+    if (state === "UNCLASSIFIED") return c.json({ error: "Legacy participation requires reconciliation.", code: "PARTICIPATION_UNCLASSIFIED" }, 409);
+    return c.json({ recorded: state === "VOTED", participation: state, electionId: scope.electionId });
   });
 
   app.get("/voter/submit-token", requireAuth, requireRole("voter"), (c) => {
@@ -339,10 +343,12 @@ export function registerVotingRoutes(app) {
     const canonicalSelections = stableStringify(validatedSelections);
     const retryKey = ballotRetryKey(c.env, hashedLVN, canonicalSelections);
 
-    if (voter.hasVoted === true) {
+    const state = participation(voter, scope.electionId);
+    if (state === "UNCLASSIFIED") return c.json({ error: "Legacy participation requires reconciliation.", code: "PARTICIPATION_UNCLASSIFIED" }, 409);
+    if (state === "VOTED") {
       const rec = await getRecovery(c.env, hashedLVN);
       const expMs = toMillis(rec?.expiresAt || rec?.expiresAtMs);
-      if (rec && rec.ballotKey === retryKey && expMs > Date.now()) {
+      if (rec && rec.electionId === scope.electionId && rec.ballotKey === retryKey && expMs > Date.now()) {
         const saved = openSealedJson(c.env, rec.sealed);
         if (saved?.receipt) {
           return c.json({ success: true, receipt: saved.receipt, hash: saved.hash, shardId: saved.shardId, replayed: true });
@@ -368,6 +374,7 @@ export function registerVotingRoutes(app) {
     const receipt = crypto.randomBytes(32).toString("hex");
     const currentHash = crypto.createHash("sha256").update(receipt + prevHash + canonicalSelections).digest("hex");
     const nowMs = Date.now();
+    if (!voter._updateTime) return c.json({ error: "Voter version unavailable." }, 503);
 
     try {
       await firestoreCommit(c.env, [
@@ -375,8 +382,8 @@ export function registerVotingRoutes(app) {
         buildSetWrite(
           c.env,
           `voters/${hashedLVN}`,
-          { hasVoted: true, votedAtMs: coarseMillis(nowMs), ballotCommit: receiptCommitment(c.env, hashedLVN, receipt) },
-          { merge: true, currentDocument: voter._updateTime ? { updateTime: voter._updateTime } : { exists: true } }
+          { hasVoted: true, votedElectionId: scope.electionId, votingStatus: "VOTED", integrityStatus: "VALID", assistedVoted: false, votedAtMs: coarseMillis(nowMs), ballotCommit: receiptCommitment(c.env, hashedLVN, receipt) },
+          { merge: true, currentDocument: { updateTime: voter._updateTime } }
         ),
         buildSetWrite(
           c.env,
@@ -402,13 +409,14 @@ export function registerVotingRoutes(app) {
     // Replay-safe receipt recovery now lives in R2 (not Firestore). Written only by the request that WON the
     // atomic commit, so concurrent duplicates can never overwrite it with a receipt that isn't in the ledger.
     await putRecovery(c.env, hashedLVN, {
+      electionId: scope.electionId,
       ballotKey: retryKey,
       sealed: sealJson(c.env, { receipt, hash: currentHash, shardId }),
       expiresAtMs: nowMs + RECOVERY_TTL_MS
     });
 
     const postTasks = [
-      rtdbSet(c.env, `voterStatus/${hashedLVN}`, { hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
+      rtdbSet(c.env, `voterStatus/${hashedLVN}`, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
       rtdbRemove(c.env, `activeSessions/${hashedLVN}`).catch(() => {})
     ];
     if (unifiedConfig.operational.isQueue === true) {
@@ -560,11 +568,12 @@ export function registerVotingRoutes(app) {
   });
 
   app.post("/admin/integrity-check", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const [allVotes, votedVoters, aggDoc, scope] = await Promise.all([
+    const scope = await requireElectionScope(c.env);
+    const [allVotes, votedVoters, aggDoc, allVotedVoters] = await Promise.all([
       firestoreList(c.env, "votes"),
-      firestoreCount(c.env, "voters", [["hasVoted", "==", true]]),
+      firestoreCount(c.env, "voters", [["hasVoted", "==", true], ["votedElectionId", "==", scope.electionId]]),
       firestoreGet(c.env, "aggregates/dashboard"),
-      requireElectionScope(c.env)
+      firestoreCount(c.env, "voters", [["hasVoted", "==", true]])
     ]);
     const { current: votes, historical, unclassified } = classifyBallots(allVotes, scope.electionId);
 
@@ -580,7 +589,7 @@ export function registerVotingRoutes(app) {
     const activeBallots = votes.filter((v) => v.type !== "REVOCATION" && !revokedReceipts.has(v.receipt)).length;
     let aggregateVoted = Number(aggDoc?.stats?.voted ?? 0);
 
-    const countsMatch = unclassified.length === 0 && aggDoc?.electionId === scope.electionId && activeBallots === votedVoters && activeBallots === aggregateVoted;
+    const countsMatch = allVotedVoters === votedVoters && unclassified.length === 0 && aggDoc?.electionId === scope.electionId && activeBallots === votedVoters && activeBallots === aggregateVoted;
 
     await firestoreSet(c.env, "_meta/last_integrity", {
       electionId: scope.electionId,
@@ -620,7 +629,7 @@ export function registerVotingRoutes(app) {
       unclassifiedCount: unclassified.length,
       historicalCount: historical.length,
       chain: chainInfo,
-      reconciliation: { activeBallots, votedVoters, aggregateVoted, revocations, countsMatch }
+      reconciliation: { activeBallots, votedVoters, nonCurrentVotedVoters: allVotedVoters - votedVoters, aggregateVoted, revocations, countsMatch }
     });
   });
 

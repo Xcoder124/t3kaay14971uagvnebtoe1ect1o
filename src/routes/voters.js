@@ -1,3 +1,4 @@
+import { participation } from "../lib/participation.js";
 import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
 import crypto from "node:crypto";
 import { getCacheMeta, invalidate, memo, setCacheValue } from "../lib/cache.js";
@@ -575,11 +576,15 @@ export function registerVoterRoutes(app) {
     ]);
     if (!voterData) return c.json({ error: "Voter not found." }, 404);
 
-    const writes = [];
+    const scope = await requireElectionScope(c.env);
+    if (!voterData._updateTime) return c.json({ error: "Voter version unavailable." }, 503);
+    const state = participation(voterData, scope.electionId);
+    if (state === "UNCLASSIFIED" || state === "HISTORICAL") return c.json({ error: "Participation requires separate reconciliation." }, 409);
+    const writes = [electionScopeGuard(c.env, scope)];
     let revoked = false;
     if (voterData.hasVoted === true) {
       let targetReceipt = providedReceipt || null;
-      if (!targetReceipt && recoveryDoc) {
+      if (!targetReceipt && recoveryDoc?.electionId === scope.electionId) {
         const expMs = toMillis(recoveryDoc.expiresAt || recoveryDoc.expiresAtMs);
         if (expMs > Date.now()) {
           const sealed = openSealedJson(c.env, recoveryDoc.sealed);
@@ -603,8 +608,7 @@ export function registerVoterRoutes(app) {
         firestoreGet(c.env, `votes/${revokeId}`)
       ]);
       if (!voteData || voteData.type === "REVOCATION") return c.json({ error: "No active ballot found for that receipt." }, 404);
-      const scope = await requireElectionScope(c.env).catch(() => null);
-      if (!scope || voteData.electionId !== scope.electionId) return c.json({ error: "Ballot election identity is unverified or historical." }, 409);
+      if (voteData.electionId !== scope.electionId) return c.json({ error: "Ballot election identity is unverified or historical." }, 409);
       if (existingRevoke) return c.json({ error: "That ballot was already revoked." }, 409);
 
       const shardId = voteData.shardId || `chain_shard_${String(parseInt(docId.slice(0, 4), 16) % SHARD_COUNT).padStart(2, "0")}`;
@@ -614,7 +618,6 @@ export function registerVoterRoutes(app) {
       const revocationHash = crypto.createHash("sha256").update(`REVOKE:${targetReceipt}:${prevHash}`).digest("hex");
 
       writes.push(
-        electionScopeGuard(c.env, scope),
         buildSetWrite(c.env, `votes/${revokeId}`, {
           electionId: scope.electionId,
           type: "REVOCATION",
@@ -635,12 +638,12 @@ export function registerVoterRoutes(app) {
         c.env,
         `voters/${docId}`,
         { hasVoted: false },
-        { merge: true, deleteFields: ["receipt", "lastBallotId", "ballotCommit", "votedAt", "votedAtMs"] }
+        { merge: true, currentDocument: { updateTime: voterData._updateTime }, deleteFields: ["receipt", "lastBallotId", "ballotCommit", "votedAt", "votedAtMs", "votedElectionId", "votingStatus", "integrityStatus", "assistedVoted"] }
       )
     );
     await firestoreCommit(c.env, writes);
     if (recoveryDoc) await deleteRecovery(c.env, docId);
-    await rtdbSet(c.env, `voterStatus/${docId}`, { hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis() });
+    await rtdbSet(c.env, `voterStatus/${docId}`, { electionId: scope.electionId, hasVoted: false, isMissed: false, integrityStatus: "PENDING", updatedAt: coarseMillis() });
     invalidate("voters:roster");
     invalidate("dashboard:");
     invalidate("pubrec:");

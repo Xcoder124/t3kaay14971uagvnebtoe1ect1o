@@ -119,6 +119,8 @@ function buildQrService(env, keyring) {
     getAllowedRepPos: getAllowedRepPositionForGrade,
     titleOf: getPositionTitle,
     buildLedgerWrites: async ({ voterId, voterDoc, grade, selections }) => {
+      throw new Error("Assisted official ballot recording temporarily unavailable: election identity binding required.");
+      /*
       const canonicalSelections = stableStringify(selections);
       const shardId = `chain_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
       const chainDoc = await firestoreGet(env, `_meta/${shardId}`);
@@ -188,7 +190,7 @@ function buildQrService(env, keyring) {
         )
       ];
 
-      return { writes, led: { receipt, hash: currentHash, shardId, masked } };
+      return { writes, led: { receipt, hash: currentHash, shardId, masked } }; */
     },
     sealReceipt: (obj) => sealJson(env, obj),
     afterCommit: async ({ voterId }) => {
