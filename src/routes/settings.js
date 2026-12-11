@@ -1,3 +1,4 @@
+import { publishLifecycleProjection } from "../lib/versioned-projection.js";
 import { requireElectionScope } from "../lib/election-scope.js";
 import { readElectionControl, buildLifecycleCommit, buildControlInitialization } from "../lib/election-control.js";
 import { requireSuperAdmin } from "../middleware/auth.js";
@@ -8,23 +9,27 @@ import * as ElectionMgmt from "../lib/election-management.js";
 import { gateMockElectionToggle, logAdminAction, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 import { buildAssistedDeviceStatusPayload, getStrictProtocolSettings, resolveAssistedDeviceForRequest } from "./whitelist.js";
 
-export async function getUnifiedConfig(env) {
-  // 3 reads/call -> 1 per 5s per isolate. Admin writes invalidate it (see index.js).
-  return memo("unifiedConfig", 5000, () => loadUnifiedConfig(env));
+export async function getUnifiedConfig(env, { scope } = {}) {
+  // Never use an unversioned cache to decide election operations. Callers that
+  // already hold an authoritative scope can reuse it without another read.
+  const doc = scope || await requireElectionScope(env);
+  const key = `unifiedConfig:${JSON.stringify([env.FIREBASE_PROJECT_ID,doc.electionId,doc._updateTime])}`;
+  return memo(key, 5000, () => loadUnifiedConfig(env, doc), {scaleWithBudget:false,allowStaleOnEmergency:false});
 }
 
-async function loadUnifiedConfig(env) {
-  const [statusDoc, configDoc, rtdbStatus] = await Promise.all([
-    firestoreGet(env, "settings/electionStatus"),
-    firestoreGet(env, "settings/config"),
-    rtdbGet(env, "status").catch(() => ({}))
-  ]);
-  const doc = statusDoc || {};
-  return ElectionMgmt.migrateLegacyConfig({
-    electionStatusDoc: doc,
-    configDoc: configDoc || {},
-    rtdbStatus: { ...(rtdbStatus || {}), ...Object.fromEntries(["isLive","isPaused","isQueue","isMockElection"].filter(k=>typeof doc[k]==="boolean").map(k=>[k,doc[k]])) }
-  });
+async function loadUnifiedConfig(env, scope) {
+  const doc = scope || await requireElectionScope(env);
+  // Firestore is authoritative. Missing legacy flags are conservative defaults;
+  // never let an outdated RTDB projection authorize live voting.
+  const flags = Object.fromEntries(["isLive","isPaused","isQueue","isMockElection"].map(k=>[k,doc[k]===true]));
+  if (["isLive","isPaused","isQueue","isMockElection"].some(k=>typeof doc[k]!=="boolean")) flags.isLive=false;
+  return ElectionMgmt.migrateLegacyConfig({ electionStatusDoc:doc, configDoc:{}, rtdbStatus:flags });
+}
+
+export async function repairLifecycleProjection(env) {
+  const scope = await requireElectionScope(env);
+  const cfg = await getUnifiedConfig(env,{scope});
+  return publishLifecycleProjection(env,scope,cfg,ElectionMgmt.deriveElectionLifecycle(cfg,Date.now()));
 }
 
 async function getActiveSessionCount(env) {
@@ -44,8 +49,7 @@ async function commitLifecycle(c,scope,control,nextConfig,lifecycle){
  await firestoreCommit(c.env,buildLifecycleCommit(c.env,scope,control,nextConfig,lifecycle,u?.email));
  invalidate("unifiedConfig");
  try {
-   const op=nextConfig.operational;
-   await rtdbUpdate(c.env,"status",{isLive:op.isLive,isPaused:op.isPaused,isQueue:op.isQueue,isMockElection:op.isMockElection,lifecycleState:lifecycle.state||"UNCONFIGURED",configVersion:nextConfig.configVersion});
+   await repairLifecycleProjection(c.env);
    return true;
  }catch(err){console.error("[LIFECYCLE] RTDB mirror failed",err?.message);return false;}
 }
@@ -55,7 +59,7 @@ export function registerSettingsRoutes(app) {
     const body = await c.req.json().catch(()=>({}));
     const scope = await requireElectionScope(c.env);
     if(body.electionId!==scope.electionId || body.confirmation!=="INITIALIZE ELECTION CONTROL") return c.json({error:"Explicit election confirmation required."},400);
-    const current=await loadUnifiedConfig(c.env);
+    const current=await loadUnifiedConfig(c.env,scope);
     if(current.electionId!==scope.electionId || current.operational.isLive || current.schedule.voting.formallyClosed || ElectionMgmt.deriveElectionLifecycle(current,Date.now()).state==="VOTING_CLOSED") return c.json({error:"Control initialization requires inactive setup."},409);
     const ballots=await firestoreRunQuery(c.env,"votes",{where:[["electionId","==",scope.electionId]],limit:1});
     if(ballots.length!==0)return c.json({error:"Existing election ballots require a separate migration."},409);
@@ -149,7 +153,7 @@ export function registerSettingsRoutes(app) {
       }
       const scope = await requireElectionScope(c.env);
       const control = await readElectionControl(c.env, scope);
-      const current = await loadUnifiedConfig(c.env);
+      const current = await loadUnifiedConfig(c.env,scope);
       if (current.electionId !== scope.electionId || current.configVersion !== (scope.configVersion ?? 1)) return c.json({error:"Election changed.",code:"STALE_CONFIG"},409);
       if (expectedConfigVersion != null && Number(expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
@@ -177,7 +181,7 @@ export function registerSettingsRoutes(app) {
       const body = c.get("parsedBody") || (await c.req.json().catch(() => ({})));
       const scope = await requireElectionScope(c.env);
       const control = await readElectionControl(c.env, scope);
-      const current = await loadUnifiedConfig(c.env);
+      const current = await loadUnifiedConfig(c.env,scope);
       if (current.electionId !== scope.electionId || current.configVersion !== (scope.configVersion ?? 1)) return c.json({error:"Election changed.",code:"STALE_CONFIG"},409);
       if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);
@@ -232,7 +236,7 @@ export function registerSettingsRoutes(app) {
       const body = await c.req.json().catch(() => ({}));
       const scope = await requireElectionScope(c.env);
       const control = await readElectionControl(c.env, scope);
-      const current = await loadUnifiedConfig(c.env);
+      const current = await loadUnifiedConfig(c.env,scope);
       if (current.electionId !== scope.electionId || current.configVersion !== (scope.configVersion ?? 1)) return c.json({error:"Election changed.",code:"STALE_CONFIG"},409);
       if (body.expectedConfigVersion != null && Number(body.expectedConfigVersion) !== current.configVersion) {
         return c.json({ error: "Configuration was modified by another administrator.", code: "STALE_CONFIG", currentVersion: current.configVersion }, 409);

@@ -237,7 +237,7 @@ export function registerVotingRoutes(app) {
     if (!scope) return c.json({ error: "Election identity unavailable.", code: "ELECTION_ID_UNAVAILABLE" }, 503);
     const control = await readElectionControl(c.env, scope).catch(() => null);
     if (!control || control.mode !== "OPEN") return c.json({ error: "Election control is not open.", code: "ELECTION_CONTROL_UNAVAILABLE" }, 409);
-    const unifiedConfig = await getUnifiedConfig(c.env);
+    const unifiedConfig = await getUnifiedConfig(c.env,{scope});
     if (unifiedConfig.electionId !== scope.electionId || unifiedConfig.configVersion !== (scope.configVersion ?? 1)) return c.json({ error: "Election configuration changed. Retry." }, 409);
     if (u?.isMockElection === true || unifiedConfig.operational.isMockElection === true) {
       return c.json({ error: "Live voting disabled during mock election." }, 403);

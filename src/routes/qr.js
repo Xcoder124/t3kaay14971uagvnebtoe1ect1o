@@ -91,7 +91,7 @@ function buildQrService(env, keyring) {
     keyring,
     getElectionStatus: async () => {
       const scope = await requireElectionScope(env);
-      const cfg = await getUnifiedConfig(env);
+      const cfg = await getUnifiedConfig(env,{scope});
       if (cfg.electionId !== scope.electionId) throw new QrError("INVALID_ELECTION");
       const isOpen = ElectionMgmt.deriveElectionLifecycle(cfg, Date.now()).canVoteNow;
       return {

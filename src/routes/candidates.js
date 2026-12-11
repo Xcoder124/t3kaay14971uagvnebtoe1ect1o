@@ -1,3 +1,4 @@
+import { isBoundCandidateSnapshot } from "../lib/candidate-snapshot.js";
 import { loadPublicResults } from "../lib/result-operations.js";
 import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
 import { buildSetWrite } from "../lib/firebase.js";
@@ -29,14 +30,10 @@ const MOCK_CANDIDATES = [
 ];
 
 export async function getPublishedCandidatesPayload(env) {
-  if (env.EBOTO_CACHE) {
-    const kv = await env.EBOTO_CACHE.get("candidates_static", "json").catch(() => null);
-    if (kv?.payload) return kv;
-  }
-  const r2 = await r2GetJson(env, "public/candidates_static.json").catch(() => null);
-  if (r2?.payload) return r2;
+  const scope = await requireElectionScope(env);
   const doc = await firestoreGet(env, "app_config/candidates_static");
-  return doc || { payload: {}, lastUpdated: null };
+  if (!isBoundCandidateSnapshot(doc,scope.electionId)) return {electionId:scope.electionId,payload:{},lastUpdated:null};
+  return doc;
 }
 
 export function registerCandidateRoutes(app) {
@@ -67,8 +64,8 @@ export function registerCandidateRoutes(app) {
   });
 
   app.get("/mock/candidates", async (c) => {
-    const rtdbStatus = await rtdbGet(c.env, "status").catch(() => ({}));
-    if (rtdbStatus?.isMockElection !== true) {
+    const scope = await requireElectionScope(c.env);
+    if (scope.isMockElection !== true) {
       return c.json({ error: "Mock mode is not currently active." }, 403);
     }
     c.header("Cache-Control", "no-store");
@@ -189,9 +186,8 @@ export function registerCandidateRoutes(app) {
     const scope = await requireElectionScope(c.env);
     const control = await readElectionControl(c.env, scope);
     if (control.mode !== "SETUP") return c.json({error: "Candidate changes require SETUP mode."}, 409);
-    const rtdbStatus = await rtdbGet(c.env, "status").catch(() => ({}));
     const body = await c.req.json().catch(() => ({}));
-    if (rtdbStatus?.isLive === true && body.allowWhileLive !== true) {
+    if (scope.isLive === true && body.allowWhileLive !== true) {
       return c.json({ error: "Candidates are locked while the election is live. Send allowWhileLive:true to override." }, 409);
     }
     const docs = await firestoreList(c.env, "candidates");
@@ -200,12 +196,10 @@ export function registerCandidateRoutes(app) {
     const lastUpdated = new Date().toISOString();
     const snapshot = await publishBoundCandidateSnapshot(c.env, payload, lastUpdated, scope, control);
 
-    await Promise.all([
-      r2PutJson(c.env, "public/candidates_static.json", snapshot),
-      c.env.EBOTO_CACHE ? c.env.EBOTO_CACHE.put("candidates_static", JSON.stringify(snapshot), { expirationTtl: 3600 }) : Promise.resolve()
-    ]);
+    // Do not publish mutable KV/R2 aliases: old writes can finish out of order.
+    // The Firestore pointer is the authoritative candidate catalog.
     await clearResolvedAlerts(c.env, "candidate_sync");
-    await logAdminAction(c, "PUBLISH_CANDIDATES", { success: true, allowWhileLive: rtdbStatus?.isLive === true });
+    await logAdminAction(c, "PUBLISH_CANDIDATES", { success: true, allowWhileLive: scope.isLive === true });
     return c.json({ success: true, message: "Candidates published successfully." });
   });
 

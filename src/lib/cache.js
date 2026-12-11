@@ -9,6 +9,8 @@ const DAILY_QUOTA_DEFAULT = 50000;
 const PHT_RESET_OFFSET_MS = 8 * 3600 * 1000; // 4:00 PM PHT == 08:00 UTC
 
 const store = new Map();
+// Tokens only: never retain a promise from another Worker invocation.
+const pending = new Map();
 
 const MAX_ENTRIES = 2000;
 const routeStorage = new AsyncLocalStorage();
@@ -95,7 +97,7 @@ function getTtlMultiplier(mode) {
 function sweep(now) {
   if (store.size < MAX_ENTRIES) return;
   for (const [k, v] of store) if (v.exp <= now) store.delete(k);
-  if (store.size >= MAX_ENTRIES) store.clear();
+  if (store.size >= MAX_ENTRIES) { store.clear(); pending.clear(); }
 }
 
 /**
@@ -121,21 +123,28 @@ export async function memo(key, ttlMs, fn, options = {}) {
   }
 
   const inFlight = routeStorage.getStore()?.inFlight;
-  if (!bypass && inFlight?.has(key)) return inFlight.get(key);
+  const prior = inFlight?.get(key);
+  // Invalidation and explicit replacement detach earlier loaders, even in this request.
+  if (!bypass && prior && pending.get(key) === prior.token) return prior.promise;
 
   sweep(now);
-  // Only resolved values may cross invocation boundaries.
+  const token = Symbol(key);
+  pending.set(key, token);
   const p = Promise.resolve().then(async () => {
     const val = await fn();
-    const storedAt = Date.now();
-    store.set(key, { exp: storedAt + effectiveTtl, storedAt, val });
+    if (pending.get(key) === token) {
+      const storedAt = Date.now();
+      sweep(storedAt);
+      if (pending.get(key) === token) store.set(key, { exp: storedAt + effectiveTtl, storedAt, val });
+    }
     return val;
   });
-  if (!bypass && inFlight) inFlight.set(key, p);
+  if (!bypass && inFlight) inFlight.set(key, { token, promise: p });
   try {
     return await p;
   } finally {
-    if (!bypass && inFlight?.get(key) === p) inFlight.delete(key);
+    if (pending.get(key) === token) pending.delete(key);
+    if (inFlight?.get(key)?.token === token) inFlight.delete(key);
   }
 }
 
@@ -153,6 +162,7 @@ export function getCacheMeta(key) {
 export function setCacheValue(key, val, ttlMs) {
   const now = Date.now();
   sweep(now);
+  pending.delete(key);
   store.set(key, { exp: now + ttlMs, storedAt: now, val });
 }
 
@@ -160,9 +170,11 @@ export function setCacheValue(key, val, ttlMs) {
 export function invalidate(prefix = "") {
   if (!prefix) {
     store.clear();
+    pending.clear();
     return;
   }
   for (const k of store.keys()) if (k.startsWith(prefix)) store.delete(k);
+  for (const k of pending.keys()) if (k.startsWith(prefix)) pending.delete(k);
 }
 
 // ---- Rate limiting -------------------------------------------------------

@@ -1,10 +1,13 @@
+import { rosterIdentity, rosterMatches, rosterCacheKey } from "../lib/versioned-projection.js";
+import { controlGuard } from "../lib/election-control.js";
+import { firestoreSnapshotAnchor } from "../lib/firebase.js";
 import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
 import { participationView } from "../lib/participation-view.js";
 import { participation } from "../lib/participation.js";
 import { requireElectionScope, electionScopeGuard } from "../lib/election-scope.js";
 import crypto from "node:crypto";
-import { getCacheMeta, invalidate, memo, setCacheValue } from "../lib/cache.js";
+import { getCacheMeta, invalidate, memo } from "../lib/cache.js";
 import { setCookie } from "hono/cookie";
 import {
   buildDeleteWrite,
@@ -63,39 +66,43 @@ function toCompactRosterEntry(v) {
     grade: v.grade || "",
     section: v.section || "",
     codeHash: v.codeHash || null,
-    hasVoted: v.hasVoted === true,
-    votedElectionId: v.votedElectionId || null,
-    integrityStatus: v.integrityStatus || null,
-    votingStatus: v.votingStatus || null,
     addedAt: v.addedAt || null
   };
 }
 
-export async function rebuildVoterRoster(env) {
-  const allVoters = await firestoreList(env, "voters");
+async function loadRosterSnapshot(env, scope, control, identity) {
+  const { document, readTime } = await firestoreSnapshotAnchor(env, "settings/electionStatus");
+  const anchoredControl = await readElectionControl(env, document, {readTime});
+  const anchoredIdentity = rosterIdentity(document, anchoredControl);
+  if (Object.keys(identity).some(k=>identity[k]!==anchoredIdentity[k])) throw new Error("ROSTER_VERSION_CHANGED");
+  const allVoters = await firestoreList(env, "voters", 300, {readTime});
   const voters = allVoters.map(toCompactRosterEntry);
-  const updatedAtMs = Date.now();
-  const doc = { voters, count: voters.length, updatedAtMs };
-  try {
-    if (JSON.stringify(doc).length < 900_000) {
-      await firestoreSet(env, "aggregates/voter_roster", doc, false);
-    }
-  } catch (e) {
-    console.warn("[ROSTER] Failed to persist voter_roster:", e?.message);
+  const doc = {...identity, voters, count:voters.length, updatedAtMs:Date.now()};
+  // The persistent roster is merely a projection. A stale loader must not overwrite
+  // the current roster after a coordinated administrative mutation.
+  if (new TextEncoder().encode(JSON.stringify(doc)).length < 900_000) {
+    try {
+      await firestoreCommit(env,[electionScopeGuard(env,scope),controlGuard(env,scope,control),buildSetWrite(env,"aggregates/voter_roster",doc,{merge:false})]);
+    } catch(e) { console.warn("[ROSTER] Projection not persisted:",e?.message); }
   }
-  setCacheValue("voters:roster", doc, ROSTER_TTL_MS);
   return doc;
 }
 
-export async function getVoterRoster(env, { bypassCache = false } = {}) {
-  return memo("voters:roster", ROSTER_TTL_MS, async () => {
-    if (!bypassCache) {
-      const doc = await firestoreGet(env, "aggregates/voter_roster").catch(() => null);
-      if (doc && Array.isArray(doc.voters)) return doc;
+export async function getVoterRoster(env, { bypassCache = false, scope, control } = {}) {
+  scope = scope || await requireElectionScope(env);
+  control = control || await readElectionControl(env,scope);
+  const identity=rosterIdentity(scope,control);
+  const key=rosterCacheKey(env,identity);
+  return memo(key,ROSTER_TTL_MS,async()=>{
+    if(!bypassCache){
+      const doc=await firestoreGet(env,"aggregates/voter_roster").catch(()=>null);
+      if(rosterMatches(doc,identity))return doc;
     }
-    return rebuildVoterRoster(env);
-  }, { bypass: bypassCache, scaleWithBudget: false });
+    return loadRosterSnapshot(env,scope,control,identity);
+  },{bypass:bypassCache,scaleWithBudget:false,allowStaleOnEmergency:false});
 }
+
+export async function rebuildVoterRoster(env){return getVoterRoster(env,{bypassCache:true});}
 
 
 export async function getOrGenerateCode(env, type, key) {
@@ -314,15 +321,16 @@ export function registerVoterRoutes(app) {
   app.get("/admin/voters", requireAuth, requireRole("admin"), async (c) => {
     const bypass = c.req.query("refresh") === "1";
     const scope = await requireElectionScope(c.env);
-    const roster = await getVoterRoster(c.env, { bypassCache: bypass });
+    const control = await readElectionControl(c.env,scope);
+    const roster = await getVoterRoster(c.env, { bypassCache: bypass,scope,control });
     const allVoters = roster.voters || [];
-    const rosterMeta = getCacheMeta("voters:roster");
+    const rosterMeta = getCacheMeta(rosterCacheKey(c.env,rosterIdentity(scope,control)));
     const page = Math.max(1, parseInt(c.req.query("page") || "1", 10));
     const limit = Math.min(100, Math.max(1, parseInt(c.req.query("limit") || "50", 10)));
     const gradeFilter = sanitizeInput(c.req.query("grade") || "ALL");
     const search = sanitizeInput((c.req.query("search") || "").toLowerCase());
 
-    let filtered = allVoters;
+    let filtered = allVoters.slice();
     if (gradeFilter !== "ALL") filtered = filtered.filter((v) => String(v.grade) === String(gradeFilter));
     if (search) {
       filtered = filtered.filter((v) =>
@@ -342,7 +350,8 @@ export function registerVoterRoutes(app) {
     const fresh = await firestoreGetAll(c.env, slice.map(v => `voters/${v._docId}`));
     const byId = new Map(fresh.filter(Boolean).map(v => [v._docId, v]));
     const checkedScope = await requireElectionScope(c.env);
-    if (checkedScope._updateTime !== scope._updateTime) return c.json({error: "Election changed; refresh the list."}, 409);
+    const checkedControl = await readElectionControl(c.env,checkedScope);
+    if (checkedScope._updateTime !== scope._updateTime || checkedControl._updateTime !== control._updateTime) return c.json({error: "Election or roster changed; refresh the list."}, 409);
     const voters = slice.map((v) => {
       const status = participationView(byId.get(v._docId), scope.electionId);
       const last4 = v.lvnLast4 || (v.lvn ? String(v.lvn).slice(-4) : "????");
@@ -526,7 +535,6 @@ export function registerVoterRoutes(app) {
 
     await commitAdministrativeMutation(c.env, scope, control, writes);
     invalidate("voters:roster");
-    c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
     await logAdminAction(c, "VOTERS_UPSERT", { grade: targetGrade, section, added, updated });
     return c.json({ success: true, message: `Processed ${names.length}. Promoted/Updated: ${updated}, New: ${added}`, accessCode });
   });
@@ -554,19 +562,15 @@ export function registerVoterRoutes(app) {
     const rawLvn = sanitizeInput(body.lvn || "");
     const docId = HEX64.test(rawId) ? rawId : (rawLvn ? hashLVN(c.env, rawLvn) : "");
     if (!docId) return c.json({ error: "Voter ID required." }, 400);
-    const [v, live] = await Promise.all([
-      firestoreGet(c.env, `voters/${docId}`),
-      rtdbGet(c.env, `voterStatus/${docId}`).catch(() => ({}))
-    ]);
+    const v = await firestoreGet(c.env, `voters/${docId}`);
     if (!v) return c.json({ error: "Voter not found." }, 404);
-    if (v.hasVoted === true || live?.hasVoted === true) {
+    if (v.hasVoted === true) {
       return c.json({ error: "Cannot remove a voter that has already voted." }, 409);
     }
     if (!v._updateTime) return c.json({error: "Voter version unavailable."}, 503);
     await commitAdministrativeMutation(c.env, scope, control, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
     await rtdbRemove(c.env, `voterStatus/${docId}`).catch(() => {});
     invalidate("voters:roster");
-    c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
     await logAdminAction(c, "VOTER_DELETE", { voterId: docId, voterName: v.name || "Unknown" });
     return c.json({ success: true });
   });
@@ -666,7 +670,6 @@ export function registerVoterRoutes(app) {
     invalidate("voters:roster");
     invalidate("dashboard:");
     invalidate("pubrec:");
-    c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
     await logAdminAction(c, "VOTER_RESET", { voterId: docId, ballotRevoked: revoked });
     return c.json({ success: true, ballotRevoked: revoked });
   });
@@ -756,7 +759,6 @@ export function registerVoterRoutes(app) {
       createdAtMs: Date.now()
     });
     invalidate("voters:roster");
-    c.executionCtx.waitUntil(rebuildVoterRoster(c.env).catch(() => {}));
     return c.json({ success: true, voterId: docId, oldName: v.name || "", newName: cleanName });
   });
 
