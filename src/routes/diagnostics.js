@@ -18,7 +18,6 @@ import {
 } from "../lib/alerts.js";
 import { getClientIp, isAdminRequest, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 import { getUnifiedConfig } from "./settings.js";
-import { rebuildAggregates } from "./voting.js";
 
 const WORKER_STARTED_AT = Date.now();
 const MAX_REQUEST_LOG = 500;
@@ -229,7 +228,7 @@ export function registerDiagnosticsRoutes(app) {
   app.get("/api/admin/report-data", requireAuth, requireRole("admin"), async (c) => {
     let agg = await firestoreGet(c.env, "aggregates/dashboard");
     if (!agg || !agg.stats) {
-      agg = await rebuildAggregates(c.env);
+      return c.json({error:"Aggregate unavailable; run manual integrity verification."}, 409);
     }
     const stats = agg?.stats || { total: 0, voted: 0, grades: {} };
     const totalRegistered = Number(stats.total) || 0;

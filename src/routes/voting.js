@@ -1,3 +1,4 @@
+import { assessResultOperation, resultWriteBlocked, selectInternalDashboard } from "../lib/result-safety.js";
 import { verifyChainCompleteness } from "../lib/chain-completeness.js";
 import { isBoundCandidateSnapshot, candidatePointerGuard } from "../lib/candidate-snapshot.js";
 import { loadChainSnapshot, loadReconciliationSnapshot, reconcileSnapshot } from "../lib/reconciliation.js";
@@ -201,79 +202,9 @@ export function verifyVotesArray(votes) {
   };
 }
 
+// Legacy write helper intentionally disabled until a complete mutation fence exists.
 export async function rebuildAggregates(env) {
-  const scope = await requireElectionScope(env);
-  const [voters, votes, staticDoc, liveStatus] = await Promise.all([
-    firestoreList(env, "voters"),
-    firestoreList(env, "votes"),
-    getPublishedCandidatesPayload(env),
-    rtdbGet(env, "voterStatus").catch(() => ({}))
-  ]);
-
-  const stats = { total: 0, voted: 0, percentage: "0.0", grades: {} };
-  for (const v of voters) {
-    const g = String(v.grade || "Unknown");
-    if (!stats.grades[g]) stats.grades[g] = { total: 0, voted: 0, missed: 0 };
-    stats.total++;
-    stats.grades[g].total++;
-    if (liveStatus?.[v._docId]?.isMissed) stats.grades[g].missed++;
-  }
-
-  const leaderboard = {};
-  const lookup = {};
-  for (const [pos, list] of Object.entries(staticDoc?.payload || {})) {
-    leaderboard[pos] = (list || []).map((c) => {
-      const row = {
-        id: String(c.id),
-        name: c.name || "",
-        party: c.party || "",
-        hash: c.hash || hashCandidateId(env, c.id),
-        votes: 0,
-        breakdown: {}
-      };
-      lookup[`${pos}:${c.id}`] = row;
-      return row;
-    });
-  }
-
-  const { current: scopedVotes, unclassified } = classifyBallots(votes, scope.electionId);
-  if (unclassified.length) throw new Error("UNCLASSIFIED_BALLOTS: reconciliation required before rebuilding results");
-
-  const revokedReceipts = new Set();
-  for (const v of scopedVotes) {
-    if (v.type === "REVOCATION" && v.targetReceipt) revokedReceipts.add(v.targetReceipt);
-  }
-
-  for (const v of scopedVotes) {
-    if (v.type === "REVOCATION" || revokedReceipts.has(v.receipt)) continue;
-    const grade = String(v.grade || "Unknown");
-    stats.voted++;
-    if (!stats.grades[grade]) stats.grades[grade] = { total: 0, voted: 0, missed: 0 };
-    stats.grades[grade].voted++;
-
-    for (const [pos, rawSel] of Object.entries(v.selections || {})) {
-      for (const cid of Array.isArray(rawSel) ? rawSel : [rawSel]) {
-        const row = lookup[`${pos}:${cid}`];
-        if (row) {
-          row.votes++;
-          const gKey = `votes_${grade}`;
-          row.breakdown[gKey] = (row.breakdown[gKey] || 0) + 1;
-        }
-      }
-    }
-  }
-
-  if (stats.total > 0) stats.percentage = ((stats.voted / stats.total) * 100).toFixed(1);
-  for (const pos of Object.keys(leaderboard)) {
-    leaderboard[pos].sort((a, b) => (b.votes || 0) - (a.votes || 0));
-  }
-
-  const payload = { electionId: scope.electionId, stats, leaderboard, updatedAtMs: Date.now() };
-  await Promise.all([
-    firestoreSet(env, "aggregates/dashboard", payload),
-    r2PutJson(env, "public/results_public.json", payload)
-  ]);
-  return payload;
+  throw new Error("RESULT_WRITE_FENCE_REQUIRED");
 }
 
 export function registerVotingRoutes(app) {
@@ -435,47 +366,12 @@ export function registerVotingRoutes(app) {
   });
 
   app.get("/dashboard", async (c) => {
-    const fastMode = c.req.query("fast") === "1";
-    const [dashboard, unified] = await Promise.all([
-      fastMode
-        ? memo("dashboard:fast", 5_000, async () => {
-            const snap = await r2GetJson(c.env, "public/results_public.json").catch(() => null);
-            if (snap) return snap;
-            const aggDoc = await firestoreGet(c.env, "aggregates/dashboard");
-            return aggDoc || (await rebuildAggregates(c.env));
-          })
-        : memo("dashboard:main", 10_000, async () => {
-            const aggDoc = await firestoreGet(c.env, "aggregates/dashboard");
-            return aggDoc || (await rebuildAggregates(c.env));
-          }),
-      getUnifiedConfig(c.env)
-    ]);
-    if (dashboard && dashboard.stats && !Number(dashboard.stats.total)) {
-      const liveTotal = await firestoreCount(c.env, "voters").catch(() => 0);
-      if (liveTotal > 0) dashboard.stats.total = liveTotal;
-    }
-    const lifecycle = ElectionMgmt.deriveElectionLifecycle(unified, Date.now());
-    const isOpenNow = lifecycle.canVoteNow === true;
     c.header("Cache-Control", "no-store");
-
-    if (isOpenNow && c.env.PUBLIC_LIVE_RESULTS !== "true" && !(await isAdminRequest(c))) {
-      return c.json({
-        isLive: true,
-        resultsHidden: true,
-        stats: dashboard.stats || {},
-        leaderboard: {},
-        lastUpdated: dashboard.updatedAtMs ? new Date(dashboard.updatedAtMs).toISOString() : new Date().toISOString()
-      });
-    }
-
-    return c.json({
-      isLive: isOpenNow,
-      electionId: unified.electionId,
-      scopeVerified: dashboard.electionId === unified.electionId,
-      stats: dashboard.stats || {},
-      leaderboard: dashboard.leaderboard || {},
-      lastUpdated: dashboard.updatedAtMs ? new Date(dashboard.updatedAtMs).toISOString() : new Date().toISOString()
-    });
+    const authorized = await isAdminRequest(c);
+    const unified = await getUnifiedConfig(c.env);
+    const isLive = ElectionMgmt.deriveElectionLifecycle(unified, Date.now()).canVoteNow === true;
+    const aggregate = authorized ? await firestoreGet(c.env, "aggregates/dashboard") : null;
+    return c.json(selectInternalDashboard({authorized,electionId:unified.electionId,aggregate,isLive}));
   });
 
   app.get("/public-receipts", async (c) => {
@@ -579,29 +475,15 @@ export function registerVotingRoutes(app) {
     return c.json(report);
   });
 
-  app.post("/admin/retally", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const dashboard = await rebuildAggregates(c.env);
-    invalidate("last_integrity");
-    invalidate("admin:alerts");
-    await logAdminAction(c, "RETALLY_VOTES", { totalVoted: dashboard.stats.voted });
-    return c.json({ success: true, message: `Re-tally complete. Verified Votes: ${dashboard.stats.voted}.` });
+  app.post("/admin/retally/preview", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(assessResultOperation(await loadReconciliationSnapshot(c.env), "retally"));
   });
-
+  app.post("/admin/retally", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
+    return c.json(resultWriteBlocked(), 409);
+  });
   app.post("/admin/publish/results", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    const [dashboard, unified] = await Promise.all([rebuildAggregates(c.env), getUnifiedConfig(c.env)]);
-    const payload = {
-      electionId: dashboard.electionId,
-      isLive: unified.operational.isLive === true,
-      stats: dashboard.stats,
-      leaderboard: dashboard.leaderboard,
-      lastUpdated: new Date().toISOString()
-    };
-    await Promise.all([
-      firestoreSet(c.env, "app_config/results_public", payload),
-      r2PutJson(c.env, "public/results_public.json", payload)
-    ]);
-    await logAdminAction(c, "PUBLISH_RESULTS", { ok: true });
-    return c.json({ success: true });
+    return c.json(resultWriteBlocked(), 409);
   });
 
   app.post("/admin/election/reset", requireAuth, requireRole("admin"), verifyCSRF, requireAdminKey, async (c) => {

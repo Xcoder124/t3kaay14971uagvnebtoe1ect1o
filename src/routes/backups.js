@@ -15,7 +15,7 @@ import { coarseMillis, decryptBackupPayload, encryptBackupPayload, HEX64, saniti
 import { createAlert } from "../lib/alerts.js";
 import { r2GetText, r2PutJson } from "../lib/r2.js";
 import { getUnifiedConfig } from "./settings.js";
-import { rebuildAggregates, verifyVotesArray } from "./voting.js";
+import { verifyVotesArray } from "./voting.js";
 import { logAdminAction, requireAdminKey, requireAuth, requireRole, verifyCSRF } from "../middleware/auth.js";
 import { getQrKeyring } from "./qr.js";
 
@@ -229,101 +229,6 @@ export function registerBackupRoutes(app) {
   });
 
   app.post("/admin/restore", requireAuth, requireRole("admin"), verifyCSRF, requireAdminKey, async (c) => {
-    if (c.env.ALLOW_DESTRUCTIVE_RESTORE !== "true") {
-      return c.json({ error: "Restore is disabled. Set ALLOW_DESTRUCTIVE_RESTORE=true for a controlled recovery." }, 403);
-    }
-    const unified = await getUnifiedConfig(c.env);
-    if (unified.operational.isLive === true && unified.operational.isMockElection !== true) {
-      return c.json({ error: "Cannot restore while the election is live." }, 409);
-    }
-
-    const { backupId, backupKey, backupUrl, backupHash, confirmation } = await c.req.json().catch(() => ({}));
-    if ((!backupId && !backupKey && !backupUrl) || !backupHash) {
-      return c.json({ error: "Backup ID/Key/URL and hash required" }, 400);
-    }
-    if (typeof backupHash !== "string" || !HEX64.test(backupHash) || confirmation !== `RESTORE ${backupHash.slice(0, 8)}`) {
-      return c.json({ error: `Type the confirmation: RESTORE ${String(backupHash || "").slice(0, 8)}` }, 400);
-    }
-
-    let rawEncrypted = null;
-    if (backupId || backupKey) {
-      let key = backupKey;
-      if (!key && backupId) {
-        const meta = await firestoreGet(c.env, `backup_history/${encodeURIComponent(backupId)}`);
-        key = meta?.key;
-      }
-      if (!key) return c.json({ error: "Backup record not found." }, 404);
-      rawEncrypted = await r2GetText(c.env, key);
-      if (!rawEncrypted) return c.json({ error: "Backup object not found in R2." }, 404);
-    } else if (backupUrl) {
-      const repo = String(c.env.GITHUB_REPO || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const allowed = repo && (
-        new RegExp(`^https://raw\\.githubusercontent\\.com/${repo}/`).test(backupUrl) ||
-        new RegExp(`^https://api\\.github\\.com/repos/${repo}/`).test(backupUrl)
-      );
-      if (!allowed) return c.json({ error: "Untrusted backup URL" }, 400);
-      const ghRes = await fetch(backupUrl, {
-        headers: { Authorization: `Bearer ${c.env.GITHUB_TOKEN}`, Accept: "application/vnd.github.raw" }
-      });
-      if (!ghRes.ok) return c.json({ error: "Failed to fetch backup from GitHub." }, 502);
-      rawEncrypted = await ghRes.text();
-    }
-
-    const actualHash = crypto.createHash("sha256").update(rawEncrypted).digest("hex");
-    if (!timingSafeEqualString(actualHash, backupHash)) {
-      return c.json({ error: "BACKUP_INTEGRITY_FAIL: Hash mismatch. Restore aborted." }, 400);
-    }
-
-    const data = decryptBackupPayload(c.env, rawEncrypted);
-    if (!Array.isArray(data.votes) || !Array.isArray(data.voters) || !Array.isArray(data.candidates)) {
-      return c.json({ error: "BACKUP_INVALID: missing votes/voters/candidates. Restore aborted." }, 400);
-    }
-    const chain = verifyVotesArray(data.votes);
-    if (!chain.valid) {
-      return c.json({ error: `BACKUP_CHAIN_INVALID: ${chain.invalidCount} broken record(s). Restore aborted.` }, 400);
-    }
-    for (const v of data.voters) if (!v._docId) return c.json({ error: "Voter backup is missing document ID." }, 400);
-    for (const v of data.votes) if (!v._docId) return c.json({ error: "Vote backup is missing document ID." }, 400);
-
-    await logAdminAction(c, "RESTORE_ELECTION", { initiated: true });
-
-    for (const col of ["votes", "voters", "candidates", "_meta", "used_nonces", "receipt_recovery", "qr_recoveries", "qr_credentials", "qr_cred_by_voter"]) {
-      await firestoreDeleteCollection(c.env, col);
-    }
-
-    const stripId = (row) => {
-      const copy = { ...row };
-      delete copy._docId;
-      delete copy._updateTime;
-      return copy;
-    };
-
-    await firestoreCommit(c.env, data.voters.map((v) => buildSetWrite(c.env, `voters/${v._docId}`, stripId(v), { merge: false })));
-    await firestoreCommit(c.env, data.candidates.map((cand) => buildSetWrite(c.env, `candidates/${cand._docId || cand.position}`, stripId(cand), { merge: false })));
-    await firestoreCommit(c.env, data.votes.map((v) => buildSetWrite(c.env, `votes/${v._docId}`, stripId(v), { merge: false })));
-
-    const heads = {};
-    for (const v of [...data.votes].sort((a, b) => Number(a.sequence || 0) - Number(b.sequence || 0))) {
-      if (v.shardId) heads[v.shardId] = { hash: v.hash, count: Number(v.sequence || 0), updatedAtMs: Date.now() };
-    }
-    await firestoreCommit(c.env, Object.entries(heads).map(([sid, h]) => buildSetWrite(c.env, `_meta/${sid}`, h, { merge: false })));
-
-    const status = {};
-    for (const v of data.voters) {
-      status[v._docId] = {
-        hasVoted: v.hasVoted === true,
-        isMissed: v.isMissed === true,
-        integrityStatus: v.hasVoted === true ? "VALID" : "PENDING",
-        updatedAt: coarseMillis()
-      };
-    }
-    await rtdbSet(c.env, "voterStatus", status);
-    await rtdbRemove(c.env, "activeSessions").catch(() => {});
-    await rebuildAggregates(c.env);
-
-    return c.json({
-      success: true,
-      restored: { voters: data.voters.length, votes: data.votes.length, candidates: data.candidates.length }
-    });
+    return c.json({error:"Restore is disabled until guarded aggregate reconstruction is available.",code:"RESULT_WRITE_FENCE_REQUIRED"},409);
   });
 }
