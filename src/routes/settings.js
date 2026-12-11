@@ -1,8 +1,9 @@
+import {runLegacyArchiveAction,LegacyArchiveError} from "../lib/legacy-test-archive.js";
 import { startElectionBaseline, BaselineError } from "../lib/election-baseline.js";
 import { publishLifecycleProjection } from "../lib/versioned-projection.js";
 import { requireElectionScope } from "../lib/election-scope.js";
 import { readElectionControl, buildLifecycleCommit, buildControlInitialization, commitAdministrativeMutation } from "../lib/election-control.js";
-import { requireSuperAdmin } from "../middleware/auth.js";
+import { requireSuperAdmin, requireSuperReauth } from "../middleware/auth.js";
 import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
 import { invalidate, memo } from "../lib/cache.js";
 import { sanitizeInput, toMillis } from "../lib/crypto.js";
@@ -164,7 +165,7 @@ export function registerSettingsRoutes(app) {
       const check = ElectionMgmt.validateOperationalUpdate(current, { isLive, isPaused, isQueue }, { activeSessionCount, nowMs: Date.now() });
       if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
-      if(scope.previousElectionId && check.nextOperational?.isQueue === true) return c.json({error:"Queue requires election-scoped client integration.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},409);
+      if(c.env.ENABLE_SCOPED_QUEUE !== "true" && check.nextOperational?.isQueue === true) return c.json({error:"Queue requires verified server-only RTDB rules and explicit activation.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},409);
       const nextVersion = current.configVersion + 1;
       const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
@@ -209,7 +210,7 @@ export function registerSettingsRoutes(app) {
       );
       if (!check.ok) return c.json({ error: Object.values(check.errors)[0], errors: check.errors }, 400);
 
-      if(scope.previousElectionId && check.nextOperational?.isQueue === true) return c.json({error:"Queue requires election-scoped client integration.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},409);
+      if(c.env.ENABLE_SCOPED_QUEUE !== "true" && check.nextOperational?.isQueue === true) return c.json({error:"Queue requires verified server-only RTDB rules and explicit activation.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},409);
       const nextVersion = current.configVersion + 1;
       const nextConfig = { ...current, operational: check.nextOperational, configVersion: nextVersion };
       const lifecycle = ElectionMgmt.deriveElectionLifecycle(nextConfig, Date.now());
@@ -231,6 +232,33 @@ export function registerSettingsRoutes(app) {
   });
 
 
+  // Explicit, closed-election, superadmin-only archival. Disabled by default until
+  // archive collections and the manifest are confirmed private in Firebase rules.
+  app.post("/admin/election/legacy-test-archive", requireAuth, requireSuperAdmin, verifyCSRF, async (c,next) => {
+    if(c.env.ENABLE_LEGACY_TEST_ARCHIVE!=="true")return c.json({success:false,code:"LEGACY_ARCHIVE_DISABLED"},409);
+    const u=c.get("user");
+    if(u?.roleExpiresAt&&Date.now()>Number(u.roleExpiresAt))return c.json({success:false,code:"ADMIN_ACCESS_EXPIRED"},403);
+    const body=await c.req.json().catch(()=>({}));c.set("legacyArchiveBody",body);
+    if(body.action==="preview"||body.action==="status")return next();
+    return requireSuperReauth(c,next);
+  }, async (c) => {
+    if(c.env.ENABLE_LEGACY_TEST_ARCHIVE!=="true")return c.json({success:false,code:"LEGACY_ARCHIVE_DISABLED"},409);
+    const body=c.get("legacyArchiveBody");
+    try {
+      const u=c.get("user");
+      const result=await runLegacyArchiveAction(c.env,body,u?.uid||u?.email);
+      if(["prepare","finalize","normalize-voters"].includes(body.action))invalidate();
+      let mirrorUpdated;
+      if(body.action==="prepare"){try{await repairLifecycleProjection(c.env);mirrorUpdated=true;}catch{mirrorUpdated=false;}}
+      c.header("Cache-Control","no-store");
+      return c.json({success:true,...result,...(mirrorUpdated===undefined?{}:{mirrorUpdated})});
+    } catch(err) {
+      if(err instanceof LegacyArchiveError)return c.json({success:false,code:err.code,error:err.code},err.httpStatus);
+      // Do not return/log receipt identifiers, voter paths or raw evidence.
+      return c.json({success:false,code:"LEGACY_ARCHIVE_OUTCOME_UNCONFIRMED",error:"Refresh archive status before retrying."},409);
+    }
+  });
+
   app.post("/admin/election/new-session", requireAuth, requireSuperAdmin, verifyCSRF, async (c) => {
     const body=await c.req.json().catch(()=>({}));
     try {
@@ -241,6 +269,7 @@ export function registerSettingsRoutes(app) {
       try { await repairLifecycleProjection(c.env); } catch { mirrorUpdated=false; }
       return c.json({success:true,...result,mirrorUpdated});
     } catch(err) {
+      if(err instanceof LegacyArchiveError)return c.json({success:false,code:err.code,error:err.code},err.httpStatus);
       if(err instanceof BaselineError)return c.json({success:false,code:err.code,error:err.code,details:err.details},err.httpStatus);
       console.error("[BASELINE] commit or retrieval unconfirmed",err?.message);
       return c.json({success:false,code:"BASELINE_OUTCOME_UNCONFIRMED",error:"Refresh election settings before retrying. No successful outcome was confirmed."},409);

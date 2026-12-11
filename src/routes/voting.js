@@ -1,3 +1,4 @@
+import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { sessionMatchesElection } from "../lib/election-baseline.js";
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
@@ -7,7 +8,7 @@ import { verifyChainCompleteness } from "../lib/chain-completeness.js";
 import { isBoundCandidateSnapshot, candidatePointerGuard } from "../lib/candidate-snapshot.js";
 import { loadChainSnapshot, loadReconciliationSnapshot, reconcileSnapshot } from "../lib/reconciliation.js";
 import { participation } from "../lib/participation.js";
-import { requireElectionScope, electionScopeGuard, classifyBallots } from "../lib/election-scope.js";
+import { requireElectionScope, electionScopeGuard, classifyBallots, validElectionId } from "../lib/election-scope.js";
 import crypto from "node:crypto";
 import {
   buildDeleteWrite,
@@ -76,14 +77,6 @@ function getAllowedRepPositionForGrade(grade) {
   if (!Number.isFinite(g)) return null;
   if (g >= 7 && g <= 11) return `rep${g + 1}`;
   return null;
-}
-
-async function releaseQueueSlot(env, userId, grade) {
-  const gradeKey = `sessionG${grade}`;
-  await Promise.all([
-    rtdbRemove(env, `queue/${gradeKey}/users/${userId}`).catch(() => {}),
-    rtdbTransaction(env, `queue/${gradeKey}/servingUpTo`, (curr) => Math.max(Number(curr) || QUEUE_MAX_ACTIVE, QUEUE_MAX_ACTIVE) + 1).catch(() => {})
-  ]);
 }
 
 async function validateSelections(env, selections, grade, staticDoc) {
@@ -305,14 +298,10 @@ export function registerVotingRoutes(app) {
       return c.json({ error: "Already voted.", code: "ALREADY_VOTED" }, 403);
     }
 
+    if (unifiedConfig.operational.isQueue === true && c.env.ENABLE_SCOPED_QUEUE !== "true") return c.json({error:"Queue activation has not been validated.",code:"ELECTION_QUEUE_SCOPE_REQUIRED"},503);
     if (unifiedConfig.operational.isQueue === true && !u.queueBypass) {
-      const [qUser, servingUpTo] = await Promise.all([
-        rtdbGet(c.env, `queue/sessionG${grade}/users/${hashedLVN}`).catch(() => null),
-        rtdbGet(c.env, `queue/sessionG${grade}/servingUpTo`).catch(() => QUEUE_MAX_ACTIVE)
-      ]);
-      if (!qUser || (qUser.status !== "active" && Number(qUser.position) > Number(servingUpTo || QUEUE_MAX_ACTIVE))) {
-        return c.json({ error: "Please wait for your turn." }, 403);
-      }
+      const ticket=await readQueueStatus(c.env,{electionId:scope.electionId,grade,uid:hashedLVN}).catch(()=>null);
+      if(ticket?.status!=="active")return c.json({error:"Please wait for your turn.",code:"QUEUE_NOT_ADMITTED"},403);
     }
 
     const shardId = `chain_${scope.electionId}_shard_${String(crypto.randomInt(SHARD_COUNT)).padStart(2, "0")}`;
@@ -362,7 +351,7 @@ export function registerVotingRoutes(app) {
       rtdbRemove(c.env, `activeSessionsByElection/${scope.electionId}/${hashedLVN}`).catch(() => {})
     ];
     if (unifiedConfig.operational.isQueue === true) {
-      postTasks.push(releaseQueueSlot(c.env, hashedLVN, grade));
+      postTasks.push(mutateQueue(c.env,{electionId:scope.electionId,grade,uid:hashedLVN,action:"release"}).catch(()=>{}));
     }
     invalidate("dashboard:");
     invalidate("pubrec:");
@@ -389,13 +378,15 @@ export function registerVotingRoutes(app) {
     const cursor = c.req.query("cursor") || null;
 
     const cMs = cursor ? new Date(cursor).getTime() : NaN;
-    const cacheKey = `pubrec:${limit}:${Number.isFinite(cMs) ? cMs : "first"}`;
+    const scope=await requireElectionScope(c.env);
+    const electionId=scope.electionId;
+    const cacheKey = `pubrec:${c.env.FIREBASE_PROJECT_ID}:${electionId}:${limit}:${Number.isFinite(cMs) ? cMs : "first"}`;
     const page = await memo(cacheKey, 15_000, async () => {
-      const q = { orderBy: [["createdAtMs", "ASCENDING"]], limit };
+      const q = { where:[["electionId","==",electionId]], orderBy: [["createdAtMs", "ASCENDING"]], limit };
       if (Number.isFinite(cMs)) q.startAfter = [cMs];
       return firestoreRunQuery(c.env, "votes", q);
     });
-    const filtered = page;
+    const filtered = page.filter(v=>v.electionId===electionId);
     const sliceDocs = filtered.slice(0, limit);
     let lastTimestamp = null;
     const receipts = sliceDocs.map((data) => {
@@ -413,10 +404,11 @@ export function registerVotingRoutes(app) {
       };
     });
 
-    const totalRecords = !cursor ? await memo("pubrec:count", 30_000, () => firestoreCount(c.env, "votes").catch(() => null)) : null;
+    const totalRecords = !cursor ? await memo(`pubrec:count:${c.env.FIREBASE_PROJECT_ID}:${electionId}`, 30_000, () => firestoreCount(c.env, "votes", [["electionId","==",electionId]]).catch(() => null)) : null;
     // No public chain certification from a historical or differently scoped summary.
     c.header("Cache-Control", "no-store");
     return c.json({
+      electionId,
       receipts,
       pageSize: receipts.length,
       ...(totalRecords != null ? { totalRecords } : {}),
@@ -432,13 +424,15 @@ export function registerVotingRoutes(app) {
     const { receipt } = await c.req.json().catch(() => ({}));
     if (!receipt || typeof receipt !== "string" || !HEX64.test(receipt)) return c.json({ error: "Invalid receipt format" }, 400);
     const v = await firestoreGet(c.env, `votes/${receipt}`);
-    if (!v) return c.json({ found: false, message: "Receipt not found in public ledger" });
+    if (!v || !validElectionId(v.electionId) || v.type === "REVOCATION") return c.json({ found: false, message: "Receipt not found in a classified election ledger" });
     const m = maskReceipt(c.env, v.receipt);
     const ms = toMillis(v.createdAtMs || v.createdAt);
     return c.json({
       found: true,
-      verified: true,
-      message: "Vote is recorded and included in the blockchain",
+      electionId:v.electionId,
+      verified: true, // Record lookup only; no full-chain or external certification.
+      chainVerified: false,
+      message: "Receipt record found. This lookup is not full ledger verification.",
       receiptMask: m.mask,
       timestamp: ms ? new Date(ms).toISOString() : null,
       blockHash: v.hash,
@@ -457,7 +451,7 @@ export function registerVotingRoutes(app) {
       return c.json({ error: "Missing or invalid data" }, 400);
     }
     const v = await firestoreGet(c.env, `votes/${receipt}`);
-    if (!v || v.type === "REVOCATION") return c.json({ found: false });
+    if (!v || !validElectionId(v.electionId) || v.type === "REVOCATION") return c.json({ found: false });
     const expected = crypto.createHash("sha256").update(receipt + stableStringify(v.selections || {})).digest("hex").substring(0, 12);
     return c.json({ found: true, contentMatches: timingSafeEqualString(expected, verificationCode.trim().toLowerCase()) });
   });
@@ -466,7 +460,7 @@ export function registerVotingRoutes(app) {
     c.header("Cache-Control", "no-store");
     const snapshot = await loadChainSnapshot(c.env);
     const chain = verifyChainCompleteness(snapshot);
-    return c.json({ ...chain, valid: chain.chainVerified, totalVotes: chain.currentCount, invalidCount: chain.issues.length, scopeComplete: chain.unclassifiedCount === 0, snapshotReadTime: snapshot.readTime });
+    return c.json({ ...chain, valid: chain.chainVerified, totalVotes: chain.currentCount, invalidCount: chain.issues.length, scopeComplete: chain.unclassifiedCount === 0, archivedLegacyBallots:snapshot.archivedLegacyBallots, snapshotReadTime: snapshot.readTime });
   });
 
   app.post("/admin/integrity-check", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {

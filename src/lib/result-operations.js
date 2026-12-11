@@ -1,3 +1,4 @@
+import {applyLegacyArchive,legacyManifestGuard} from './legacy-test-archive.js';
 // Result writes are atomic, bound to a complete readTime snapshot and every mutation fence.
 // Firestore is authoritative; never mirror a mutable public result to R2 from this path.
 import crypto from 'node:crypto';
@@ -50,7 +51,7 @@ const publicPath=id=>`published_results/${id}`;
 const versionPath=(id,version)=>`published_result_versions/${id}_${version}`;
 function canonicalResults(snapshot){
  if(snapshot.fullRosterComplete!==true||!Array.isArray(snapshot.voters))fail('RESULT_ROSTER_INCOMPLETE');
- const tally=reconstructTally(snapshot);
+ const tally=reconstructTally({...snapshot,...applyLegacyArchive(snapshot)});
  if(tally.status!=='RECONSTRUCTED')fail('RESULT_EVIDENCE_INSUFFICIENT');
  const grades={},ids=new Set();let total=0,voted=0;
  for(const v of snapshot.voters){
@@ -92,8 +93,8 @@ export function buildResultPlan(env,snapshot,{operation,body,actor,nowMs=Date.no
  if(operation==='publish'&&(assessment.status!=='MATCH'||!matchesCanonical(snapshot.aggregate,payload)))fail('RESULT_AGGREGATE_REPAIR_REQUIRED');
  // Reconstruct slots from the complete snapshot; never trust an independently supplied or omitted map.
  const slots=chainSlotsFromSnapshot(snapshot.electionId,snapshot.heads,{snapshotComplete:true});
- const guards=[...buildResultFence(env,snapshot.scope,snapshot.control,slots),verify(env,'app_config/candidates_static',snapshot.candidateSnapshot),verify(env,candidateArchivePath(snapshot.electionId,payload.candidateVersion),snapshot.candidateArchive)];
- const evidenceId=digest({scope:snapshot.scope._updateTime,control:snapshot.control._updateTime,catalog:snapshot.candidateSnapshot._updateTime,archive:snapshot.candidateArchive._updateTime,heads:chainShardIds(snapshot.electionId).map(id=>slots.get(id)?._updateTime??null)});
+ const guards=[...buildResultFence(env,snapshot.scope,snapshot.control,slots),...(snapshot.legacyArchive?[legacyManifestGuard(env,snapshot.legacyArchive)]:[]),verify(env,'app_config/candidates_static',snapshot.candidateSnapshot),verify(env,candidateArchivePath(snapshot.electionId,payload.candidateVersion),snapshot.candidateArchive)];
+ const evidenceId=digest({scope:snapshot.scope._updateTime,control:snapshot.control._updateTime,legacyArchive:snapshot.legacyArchive?._updateTime??null,catalog:snapshot.candidateSnapshot._updateTime,archive:snapshot.candidateArchive._updateTime,heads:chainShardIds(snapshot.electionId).map(id=>slots.get(id)?._updateTime??null)});
  if(!Number.isFinite(nowMs)||typeof auditId!=='string'||!(/^[A-Za-z0-9_-]{1,128}$/).test(auditId))throw new TypeError('Invalid result audit metadata');
  const audit=(action,extra={})=>buildSetWrite(env,`admin_audit/result_${auditId}`,{action,adminId:actor,electionId:snapshot.electionId,createdAtMs:nowMs,snapshotReadTime:snapshot.readTime,evidenceId,...extra},{merge:false,currentDocument:{exists:false}});
  if(operation==='retally'){

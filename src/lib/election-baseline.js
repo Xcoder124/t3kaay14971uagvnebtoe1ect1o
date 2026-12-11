@@ -6,6 +6,7 @@ import {chainSlotsFromSnapshot,buildResultFence,chainShardIds,buildChainGuards} 
 import {firestoreSnapshotAnchor,firestoreGet,firestoreList,firestoreDocName,buildSetWrite,firestoreCommit} from './firebase.js';
 import {versionKey} from './versioned-projection.js';
 import {participation} from './participation.js';
+import {applyLegacyArchive,legacyManifestGuard,LEGACY_MANIFEST_PATH} from './legacy-test-archive.js';
 
 export class BaselineError extends Error {
  constructor(code,details={},httpStatus=409){super(code);this.code=code;this.details=details;this.httpStatus=httpStatus;}
@@ -23,7 +24,8 @@ export function inspectBaseline(snapshot){
  if(snapshot.snapshotComplete!==true||!validElectionId(scope?.electionId)||!Array.isArray(records)||!Array.isArray(voters)||!Array.isArray(heads))fail('BASELINE_SNAPSHOT_INCOMPLETE');
  version(scope); versionKey(snapshot.readTime);
  // Report legacy evidence even if the old control was never initialized.
- const legacyBallots=records.filter(r=>!validElectionId(r?.electionId)).length;
+ const reviewed=applyLegacyArchive({electionId:scope.electionId,records,heads,legacyArchive:snapshot.legacyArchive},{forBaseline:true});
+ const legacyBallots=reviewed.records.filter(r=>!validElectionId(r?.electionId)).length;
  const legacyVoters=voters.filter(v=>v?.hasVoted===true&&!validElectionId(v.votedElectionId)).length;
  const malformedVoters=voters.filter(v=>!v||typeof v.hasVoted!=='boolean'||typeof v._docId!=='string'||!v._docId).length;
  if(legacyBallots||legacyVoters||malformedVoters)fail('BASELINE_LEGACY_REVIEW_REQUIRED',{legacyBallots,legacyVoters,malformedVoters});
@@ -54,7 +56,7 @@ export function buildBaselineCommit(env,snapshot,{electionId,confirmation,actor,
  // Replace the old scope guard with a conditional scope update. All other guards remain read-only.
  const guards=buildResultFence(env,scope,control,summary.slots).slice(1);
  const absentSlots=new Map(chainShardIds(nextId).map(k=>[k,null]));
- const writes=[...guards,...buildChainGuards(env,nextId,absentSlots),verify(env,'app_config/candidates_static',candidateSnapshot),verify(env,`published_results/${nextId}`,null),verify(env,`election_baseline_archives/${nextId}`,null),
+ const writes=[...guards,...(snapshot.legacyArchive?[legacyManifestGuard(env,snapshot.legacyArchive)]:[]),...buildChainGuards(env,nextId,absentSlots),verify(env,'app_config/candidates_static',candidateSnapshot),verify(env,`published_results/${nextId}`,null),verify(env,`election_baseline_archives/${nextId}`,null),
    create(env,`election_baseline_archives/${electionId}`,{electionId,nextElectionId:nextId,sourceReadTime:snapshot.readTime,closedAtMs:nowMs,previousScope:clean(scope),previousControl:clean(control),previousBallotCount:summary.previousBallots,verificationCertified:false}),
    create(env,`election_baseline_archives/${electionId}/snapshots/aggregate`,{present:aggregate!==null,data:clean(aggregate),sourceReadTime:snapshot.readTime}),
    create(env,`election_baseline_archives/${electionId}/snapshots/candidates`,{present:candidateSnapshot!==null,data:clean(candidateSnapshot),sourceReadTime:snapshot.readTime}),
@@ -72,9 +74,9 @@ export async function loadBaselineSnapshot(env,expectedElectionId){
  if(!validElectionId(scope?.electionId))fail('ELECTION_ID_UNAVAILABLE');
  if(expectedElectionId!==undefined&&scope.electionId!==expectedElectionId)fail('BASELINE_ELECTION_CHANGED');
  const opts={readTime};
- const [control,records,voters,meta,aggregate,candidateSnapshot,institutionProfile]=await Promise.all([
-  firestoreGet(env,`election_controls/${scope.electionId}`,opts),firestoreList(env,'votes',300,opts),firestoreList(env,'voters',300,opts),firestoreList(env,'_meta',300,opts),firestoreGet(env,'aggregates/dashboard',opts),firestoreGet(env,'app_config/candidates_static',opts),firestoreGet(env,'settings/institutionProfile',opts)]);
- return {scope,control,records,voters,heads:meta.filter(h=>h._docId?.startsWith('chain_')),aggregate,candidateSnapshot,institutionProfile,readTime,snapshotComplete:true};
+ const [control,records,voters,meta,aggregate,candidateSnapshot,institutionProfile,legacyArchive]=await Promise.all([
+  firestoreGet(env,`election_controls/${scope.electionId}`,opts),firestoreList(env,'votes',300,opts),firestoreList(env,'voters',300,opts),firestoreList(env,'_meta',300,opts),firestoreGet(env,'aggregates/dashboard',opts),firestoreGet(env,'app_config/candidates_static',opts),firestoreGet(env,'settings/institutionProfile',opts),firestoreGet(env,LEGACY_MANIFEST_PATH,opts)]);
+ return {scope,control,records,voters,heads:meta.filter(h=>h._docId?.startsWith('chain_')),aggregate,candidateSnapshot,institutionProfile,legacyArchive,readTime,snapshotComplete:true};
 }
 export async function startElectionBaseline(env,body,actor){
  if(body?.confirmation!=='START NEW ELECTION'||!validElectionId(body?.electionId)||typeof actor!=='string'||!actor||actor.length>256)fail('BASELINE_CONFIRMATION_REQUIRED',{},400);

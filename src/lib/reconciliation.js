@@ -1,3 +1,4 @@
+import {applyLegacyArchive,LEGACY_MANIFEST_PATH} from './legacy-test-archive.js';
 import {readElectionControl} from "./election-control.js";
 import {chainSlotsFromSnapshot} from "./chain-guards.js";
 import { isBoundCandidateSnapshot, candidateArchivePath } from "./candidate-snapshot.js";
@@ -11,24 +12,27 @@ import { participation } from './participation.js';
 export async function loadChainSnapshot(env) {
   const {document:scope,readTime}=await firestoreSnapshotAnchor(env,"settings/electionStatus");
   if(!validElectionId(scope?.electionId)) throw new Error("ELECTION_ID_UNAVAILABLE");
-  const [records,heads]=await Promise.all([firestoreList(env,"votes",300,{readTime}),firestoreList(env,"_meta",300,{readTime})]);
-  return {electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==="string"&&h._docId.startsWith("chain_")),snapshotComplete:true};
+  const [records,meta,legacyArchive]=await Promise.all([firestoreList(env,"votes",300,{readTime}),firestoreList(env,"_meta",300,{readTime}),firestoreGet(env,LEGACY_MANIFEST_PATH,{readTime})]);
+  const heads=meta.filter(h=>typeof h._docId==="string"&&h._docId.startsWith("chain_"));
+  const reviewed=applyLegacyArchive({electionId:scope.electionId,records,heads,legacyArchive});
+  return {electionId:scope.electionId,readTime,...reviewed,heads,snapshotComplete:true};
 }
 
 export async function loadReconciliationSnapshot(env,{includeFence=false,includeResultData=false}={}) {
   const {document:scope,readTime}=await firestoreSnapshotAnchor(env,'settings/electionStatus');
   if (!validElectionId(scope?.electionId)) throw new Error('ELECTION_ID_UNAVAILABLE');
   const opts={readTime};
-  const [records,heads,candidateSnapshot,aggregate,voters]=await Promise.all([
+  const [records,heads,candidateSnapshot,aggregate,voters,legacyArchive]=await Promise.all([
     firestoreList(env,'votes',300,opts),
     firestoreList(env,'_meta',300,opts),
     firestoreGet(env,'app_config/candidates_static',opts),
     firestoreGet(env,'aggregates/dashboard',opts),
-    includeResultData ? firestoreList(env,'voters',300,opts) : firestoreRunQuery(env,'voters',{where:[['hasVoted','==',true]],readTime})
+    includeResultData ? firestoreList(env,'voters',300,opts) : firestoreRunQuery(env,'voters',{where:[['hasVoted','==',true]],readTime}),
+    firestoreGet(env,LEGACY_MANIFEST_PATH,opts)
   ]);
   const candidateArchive=isBoundCandidateSnapshot(candidateSnapshot,scope.electionId)
     ? await firestoreGet(env,candidateArchivePath(scope.electionId,candidateSnapshot.candidateVersion),opts):null;
-  const result={candidateArchive,electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==='string' && h._docId.startsWith('chain_')),candidateSnapshot,aggregate,voters,snapshotComplete:true};
+  const result={candidateArchive,legacyArchive,electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==='string' && h._docId.startsWith('chain_')),candidateSnapshot,aggregate,voters,snapshotComplete:true};
   if(includeFence || includeResultData){result.scope=scope;result.control=await readElectionControl(env,scope,opts);result.chainSlots=chainSlotsFromSnapshot(scope.electionId,result.heads,{snapshotComplete:true});}
   if(includeResultData){
     result.publication=await firestoreGet(env,`published_results/${scope.electionId}`,opts);
@@ -40,7 +44,8 @@ export async function loadReconciliationSnapshot(env,{includeFence=false,include
 }
 
 export function reconcileSnapshot(input) {
-  const {electionId,readTime,records,heads,candidateSnapshot,candidateArchive,aggregate,voters,snapshotComplete}=input;
+  const {electionId,readTime,heads,candidateSnapshot,candidateArchive,aggregate,voters,snapshotComplete}=input;
+  const {records,archivedLegacyBallots}=applyLegacyArchive(input);
   const chain=verifyChainCompleteness({electionId,records,heads,snapshotComplete});
   const tally=reconstructTally({electionId,records,candidateSnapshot});
   const comparison=compareTally(tally,aggregate);
@@ -73,7 +78,7 @@ export function reconcileSnapshot(input) {
   const discrepancyCounts=Object.create(null);
   for(const d of comparison.discrepancies) discrepancyCounts[d.code]=(discrepancyCounts[d.code]||0)+1;
   return {success:true,status,electionId,checkedAt:readTime,snapshotReadTime:readTime,snapshotComplete:snapshotComplete===true,
-    scopeComplete:tally.unclassifiedCount===0,verificationComplete:incomplete.length===0,unclassifiedCount:tally.unclassifiedCount,historicalCount:tally.historicalCount,
+    archivedLegacyBallots,scopeComplete:tally.unclassifiedCount===0,verificationComplete:incomplete.length===0,unclassifiedCount:tally.unclassifiedCount,historicalCount:tally.historicalCount,
     chain:{...chain,valid:status==='MATCH',totalVotes:chain.currentCount,invalidCount:chain.issues.length,message:chain.status==='MATCH'?'Internal chain matches snapshot':chain.status==='INCOMPLETE'?'Chain verification incomplete':'Chain discrepancy detected'},
     tally:{status:comparison.status,issues:tally.issues,discrepancyCounts,invalidBallots:tally.invalidBallots,countedBallots:tally.countedBallots},
     candidateSnapshot:{scopeBound:candidateScopeBound,archiveBound,versionUnboundCount,provenanceVerified:candidateProvenanceVerified,externalAnchorVerified:false},

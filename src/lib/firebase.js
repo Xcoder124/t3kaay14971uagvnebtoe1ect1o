@@ -313,7 +313,7 @@ function normalizeSnapshotTime(value) {
   return `${m[1]}.${frac.slice(0,6)}Z`;
 }
 
-export async function firestoreList(env, collection, pageSize = 300, { readTime } = {}) {
+export async function firestoreList(env, collection, pageSize = 300, { readTime, raw = false } = {}) {
   const token = await getGoogleAccessToken(env);
   const docs = [];
   let pageToken = "";
@@ -326,14 +326,14 @@ export async function firestoreList(env, collection, pageSize = 300, { readTime 
     if (readTime && (!data || typeof data !== "object" || Array.isArray(data) || (data.documents !== undefined && !Array.isArray(data.documents)))) throw new Error("Invalid snapshot list response");
     const batch = data.documents || [];
     recordFirestoreRead(Math.max(1, batch.length));
-    for (const d of batch) { if (readTime && (!d?.name?.startsWith(`${firestoreDocName(env,collection)}/`) || !d.fields)) throw new Error("Invalid snapshot document"); docs.push(fromFirestoreDoc(d)); }
+    for (const d of batch) { if (readTime && (!d?.name?.startsWith(`${firestoreDocName(env,collection)}/`) || !d.fields)) throw new Error("Invalid snapshot document"); docs.push(raw ? d : fromFirestoreDoc(d)); }
     pageToken = data.nextPageToken || "";
     if (readTime && pageToken) { if (typeof pageToken!=="string" || seenPageTokens.has(pageToken)) throw new Error("Invalid snapshot page token"); seenPageTokens.add(pageToken); }
   } while (pageToken);
   return docs;
 }
 
-export async function firestoreGet(env, docPath, { readTime } = {}) {
+export async function firestoreGet(env, docPath, { readTime, raw = false } = {}) {
   const token = await getGoogleAccessToken(env);
   const res = await trackedRead("get", `${firestoreBase(env)}/${docPath}${readTime ? `?readTime=${encodeURIComponent(readTime)}` : ""}`, { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 404) { recordFirestoreRead(1); return null; }
@@ -341,7 +341,7 @@ export async function firestoreGet(env, docPath, { readTime } = {}) {
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore get ${docPath} failed`);
   recordFirestoreRead(1);
   if (readTime && data?.name!==firestoreDocName(env,docPath)) throw new Error("Invalid snapshot document");
-  return fromFirestoreDoc(data);
+  return raw ? data : fromFirestoreDoc(data);
 }
 
 // Obtain a server-assigned point-in-time snapshot from a single batchGet.
