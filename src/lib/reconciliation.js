@@ -15,7 +15,7 @@ export async function loadChainSnapshot(env) {
   return {electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==="string"&&h._docId.startsWith("chain_")),snapshotComplete:true};
 }
 
-export async function loadReconciliationSnapshot(env,{includeFence=false}={}) {
+export async function loadReconciliationSnapshot(env,{includeFence=false,includeResultData=false}={}) {
   const {document:scope,readTime}=await firestoreSnapshotAnchor(env,'settings/electionStatus');
   if (!validElectionId(scope?.electionId)) throw new Error('ELECTION_ID_UNAVAILABLE');
   const opts={readTime};
@@ -24,12 +24,18 @@ export async function loadReconciliationSnapshot(env,{includeFence=false}={}) {
     firestoreList(env,'_meta',300,opts),
     firestoreGet(env,'app_config/candidates_static',opts),
     firestoreGet(env,'aggregates/dashboard',opts),
-    firestoreRunQuery(env,'voters',{where:[['hasVoted','==',true]],readTime})
+    includeResultData ? firestoreList(env,'voters',300,opts) : firestoreRunQuery(env,'voters',{where:[['hasVoted','==',true]],readTime})
   ]);
   const candidateArchive=isBoundCandidateSnapshot(candidateSnapshot,scope.electionId)
     ? await firestoreGet(env,candidateArchivePath(scope.electionId,candidateSnapshot.candidateVersion),opts):null;
   const result={candidateArchive,electionId:scope.electionId,readTime,records,heads:heads.filter(h=>typeof h._docId==='string' && h._docId.startsWith('chain_')),candidateSnapshot,aggregate,voters,snapshotComplete:true};
-  if(includeFence){result.scope=scope;result.control=await readElectionControl(env,scope,opts);result.chainSlots=chainSlotsFromSnapshot(scope.electionId,result.heads,{snapshotComplete:true});}
+  if(includeFence || includeResultData){result.scope=scope;result.control=await readElectionControl(env,scope,opts);result.chainSlots=chainSlotsFromSnapshot(scope.electionId,result.heads,{snapshotComplete:true});}
+  if(includeResultData){
+    result.publication=await firestoreGet(env,`published_results/${scope.electionId}`,opts);
+    const version=result.publication?.publicationVersion;
+    result.publicationArchive=typeof version==='string'&&/^[a-f0-9]{64}$/.test(version)?await firestoreGet(env,`published_result_versions/${scope.electionId}_${version}`,opts):null;
+    result.fullRosterComplete=true;
+  }
   return result;
 }
 

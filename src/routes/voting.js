@@ -1,6 +1,7 @@
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
-import { assessResultOperation, resultWriteBlocked, selectInternalDashboard } from "../lib/result-safety.js";
+import { assessResultOperation, selectInternalDashboard } from "../lib/result-safety.js";
+import { executeResultOperation, ResultOperationError, loadPublicResults, isResultClosed } from "../lib/result-operations.js";
 import { verifyChainCompleteness } from "../lib/chain-completeness.js";
 import { isBoundCandidateSnapshot, candidatePointerGuard } from "../lib/candidate-snapshot.js";
 import { loadChainSnapshot, loadReconciliationSnapshot, reconcileSnapshot } from "../lib/reconciliation.js";
@@ -372,11 +373,12 @@ export function registerVotingRoutes(app) {
 
   app.get("/dashboard", async (c) => {
     c.header("Cache-Control", "no-store");
-    const authorized = await isAdminRequest(c);
-    const unified = await getUnifiedConfig(c.env);
-    const isLive = ElectionMgmt.deriveElectionLifecycle(unified, Date.now()).canVoteNow === true;
-    const aggregate = authorized ? await firestoreGet(c.env, "aggregates/dashboard") : null;
-    return c.json(selectInternalDashboard({authorized,electionId:unified.electionId,aggregate,isLive}));
+    const authorized = c.req.query("public") !== "1" && await isAdminRequest(c);
+    if (!authorized) return c.json(await loadPublicResults(c.env));
+    const scope = await requireElectionScope(c.env);
+    const aggregate = await firestoreGet(c.env, "aggregates/dashboard");
+    const isLive = scope.isLive === true && scope.isPaused !== true;
+    return c.json(selectInternalDashboard({authorized,electionId:scope.electionId,aggregate,isLive}));
   });
 
   app.get("/public-receipts", async (c) => {
@@ -482,13 +484,30 @@ export function registerVotingRoutes(app) {
 
   app.post("/admin/retally/preview", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json(assessResultOperation(await loadReconciliationSnapshot(c.env), "retally"));
+    const snapshot = await loadReconciliationSnapshot(c.env,{includeFence:true});
+    const assessment = assessResultOperation(snapshot, "retally");
+    const electionClosed = isResultClosed(snapshot.scope,snapshot.control,snapshot.readTime);
+    return c.json({...assessment,electionClosed,code:!electionClosed?"RESULT_ELECTION_NOT_CLOSED":assessment.evidenceEligible?"RESULT_PREVIEW_ELIGIBLE":"RESULT_EVIDENCE_INSUFFICIENT"});
   });
+  async function guardedResultOperation(c, operation) {
+    c.header("Cache-Control", "no-store");
+    const body = await c.req.json().catch(() => ({}));
+    try {
+      const response = await executeResultOperation(c.env,{operation,body,actor:c.get("user")?.uid});
+      invalidate("dashboard:");
+      return c.json(response);
+    } catch (err) {
+      if (err instanceof ResultOperationError) return c.json({success:false,applied:false,code:err.code,error:err.message},err.httpStatus);
+      // A network failure after commit may have an unknown outcome. Do not claim rollback.
+      console.error("[RESULT OPERATION]",operation,err?.status||err?.name||"ERROR");
+      return c.json({success:false,code:"RESULT_OPERATION_UNCONFIRMED",error:"Result operation could not be confirmed. Check the current result state before retrying."},503);
+    }
+  }
   app.post("/admin/retally", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    return c.json(resultWriteBlocked(), 409);
+    return guardedResultOperation(c,"retally");
   });
   app.post("/admin/publish/results", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
-    return c.json(resultWriteBlocked(), 409);
+    return guardedResultOperation(c,"publish");
   });
 
   app.post("/admin/election/reset", requireAuth, requireRole("admin"), verifyCSRF, requireAdminKey, async (c) => {

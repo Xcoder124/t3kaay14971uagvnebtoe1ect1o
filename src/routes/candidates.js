@@ -1,3 +1,4 @@
+import { loadPublicResults } from "../lib/result-operations.js";
 import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
 import { buildSetWrite } from "../lib/firebase.js";
 import { publishBoundCandidateSnapshot } from "../lib/candidate-snapshot.js";
@@ -210,6 +211,7 @@ export function registerCandidateRoutes(app) {
 
   app.get("/admin/status", requireAuth, requireRole("admin"), async (c) => {
     const staticDoc = await getPublishedCandidatesPayload(c.env);
-    return c.json({ candidates: staticDoc?.lastUpdated || "Not yet loaded", results: new Date().toISOString() });
+    const publication = await loadPublicResults(c.env);
+    return c.json({ candidates: staticDoc?.lastUpdated || "Not yet loaded", results: publication.lastUpdated || (publication.publicationState === "STALE" ? "Publication requires review" : "Not yet published") });
   });
 }

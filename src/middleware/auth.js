@@ -167,6 +167,7 @@ export async function isAdminRequest(c) {
     if (!token) return false;
     const d = await verifyJwtHS256(token, c.env.JWT_SECRET);
     if (!d.jti || (await isJtiRevoked(c.env, d.jti, { strict: true }))) return false;
+    if (d.roleExpiresAt != null && (!Number.isFinite(Number(d.roleExpiresAt)) || Date.now() >= Number(d.roleExpiresAt))) return false;
     return d.role === "admin" || d.role === "superadmin" || d.admin === true;
   } catch {
     return false;
