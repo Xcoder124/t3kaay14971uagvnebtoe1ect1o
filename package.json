@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node --test --test-reporter=tap tests/offline.test.mjs tests/aggregate-sync.test.mjs tests/auth-latency.test.mjs tests/auth-independent.test.mjs tests/auth-cleanup.test.mjs tests/auth-preflight.test.mjs tests/auth-state.test.mjs tests/auth-rtdb.test.mjs tests/auth-assisted.test.mjs",
+    "test": "node --test --test-reporter=tap tests/offline.test.mjs tests/aggregate-sync.test.mjs tests/auth-latency.test.mjs tests/auth-independent.test.mjs tests/auth-cleanup.test.mjs tests/auth-preflight.test.mjs tests/auth-state.test.mjs tests/auth-rtdb.test.mjs tests/auth-assisted.test.mjs tests/auth-session.test.mjs",
     "test:emulators": "firebase emulators:exec --only firestore,database --project demo-eboto-integration --config firebase.integration.json 'node --test tests/emulator.test.mjs'",
     "test:browser": "playwright test",
     "test:volume": "firebase emulators:exec --only firestore,database --project demo-eboto-integration --config firebase.integration.json 'node tests/load.mjs && node tests/archive-volume.mjs'"

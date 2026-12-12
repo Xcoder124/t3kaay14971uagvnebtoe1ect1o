@@ -1,3 +1,4 @@
+import { sessionRecord, persistLoginSession } from "../lib/auth-session.js";
 import { authRtdb } from "../lib/auth-rtdb.js";
 import { authState } from "../lib/auth-state.js";
 import { withLoginPreflight } from "../lib/auth-preflight.js";
@@ -280,33 +281,38 @@ export function registerVoterRoutes(app) {
 
     const hasQueueBypassDevice = !!(assistedSession?.data?.queueBypass === true);
 
-    if (!deviceLvns.includes(hashedLVN)) {
-      await measure("device_tracking_write", () => rtdbSet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}/${hashedLVN}`, nowMs)).catch(() => {});
-    }
-
-    const existingSession = await measure("session_read", () => rtdbGet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`)).catch(() => null);
+    const sessionPath = `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`;
     const limitMinutes = unifiedConfig.operational.votingTimeLimitMinutes || ElectionMgmt.DEFAULT_VOTING_TIME_LIMIT_MINUTES;
-    let sessionStartedAtMs = nowMs;
-    let sessionExpiresAtMs = nowMs + limitMinutes * 60 * 1000;
-    if (existingSession && Number.isFinite(Number(existingSession.sessionExpiresAtMs))) {
-      if (nowMs > Number(existingSession.sessionExpiresAtMs)) {
-        return c.json({ error: "Your individual voting session time limit has expired.", code: "SESSION_EXPIRED" }, 403);
+    const input = { electionId: unifiedConfig.electionId, nowMs, limitMs: limitMinutes * 60 * 1000 };
+    const track = () => deviceLvns.includes(hashedLVN) ? Promise.resolve() : measure("device_tracking_write", () => rtdbSet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}/${hashedLVN}`, nowMs));
+    let sessionExpiresAtMs;
+    try {
+      if (isQueue && !hasQueueBypassDevice) {
+        // Keep queue admission before persistence, as in the previous workflow.
+        const [read] = await Promise.allSettled([measure("session_read", () => rtdbGet(c.env, sessionPath)), Promise.resolve().then(track)]);
+        if (read.status === "rejected") throw read.reason;
+        const proposed = sessionRecord(read.value, input);
+        let ticket;
+        try {
+          const queue = await measure("queue_join", () => mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade,uid:hashedLVN,action:"join",expiresAtMs:proposed.sessionExpiresAtMs}));
+          ticket = queue?.users?.[hashedLVN];
+          if (!ticket || !["waiting","active"].includes(ticket.status)) return c.json({error:"Queue ticket unavailable.",code:"QUEUE_NOT_ADMITTED"},409);
+        } catch (err) {
+          if (["QUEUE_SESSION_EXPIRED","QUEUE_TICKET_TERMINAL"].includes(err?.message)) return c.json({error:"Your queue session has ended.",code:"SESSION_EXPIRED"},403);
+          return c.json({error:"Queue temporarily unavailable. Please try again.",code:"QUEUE_UNAVAILABLE"},503);
+        }
+        const capMs = Math.min(proposed.sessionExpiresAtMs, ticket.expiresAtMs);
+        const saved = await measure("session_write", () => rtdbTransaction(c.env, sessionPath, current => sessionRecord(current, {...input, capMs})));
+        sessionExpiresAtMs = saved.sessionExpiresAtMs;
+      } else {
+        const saved = await persistLoginSession({input, track, transact: update => measure("session_write", () => rtdbTransaction(c.env, sessionPath, update))});
+        sessionExpiresAtMs = saved.sessionExpiresAtMs;
       }
-      sessionStartedAtMs = Number(existingSession.startedAt) || nowMs;
-      sessionExpiresAtMs = Number(existingSession.sessionExpiresAtMs);
+      if (!Number.isFinite(sessionExpiresAtMs) || sessionExpiresAtMs <= Date.now()) throw Error("SESSION_EXPIRED");
+    } catch (err) {
+      if (err?.message === "SESSION_EXPIRED") return c.json({error:"Your individual voting session time limit has expired.",code:"SESSION_EXPIRED"},403);
+      return c.json({error:"Voting session temporarily unavailable. Please try again.",code:"SESSION_UNAVAILABLE"},503);
     }
-    if (isQueue && !hasQueueBypassDevice) {
-      try {
-        const queue = await measure("queue_join", () => mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade,uid:hashedLVN,action:"join",expiresAtMs:sessionExpiresAtMs}));
-        const ticket = queue?.users?.[hashedLVN];
-        if (!ticket || !["waiting","active"].includes(ticket.status)) return c.json({error:"Queue ticket unavailable.",code:"QUEUE_NOT_ADMITTED"},409);
-        sessionExpiresAtMs = Math.min(sessionExpiresAtMs,ticket.expiresAtMs);
-      } catch (err) {
-        if (["QUEUE_SESSION_EXPIRED","QUEUE_TICKET_TERMINAL"].includes(err?.message)) return c.json({error:"Your queue session has ended.",code:"SESSION_EXPIRED"},403);
-        return c.json({error:"Queue temporarily unavailable. Please try again.",code:"QUEUE_UNAVAILABLE"},503);
-      }
-    }
-    await measure("session_write", () => rtdbSet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`, { electionId: unifiedConfig.electionId, startedAt: sessionStartedAtMs, lastSeenAt: nowMs, sessionExpiresAtMs }));
 
     const csrfToken = crypto.randomBytes(32).toString("hex");
     const jti = crypto.randomBytes(16).toString("hex");
