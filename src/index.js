@@ -1,3 +1,4 @@
+export { AuthState } from "./lib/auth-state.js";
 import { requireElectionScope } from "./lib/election-scope.js";
 import {mutateQueue} from "./lib/election-queue.js";
 import { cleanupExpiredReceipts } from "./lib/receipt-cleanup.js";

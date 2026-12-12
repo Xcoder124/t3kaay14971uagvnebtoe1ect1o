@@ -1,3 +1,4 @@
+import { authState } from "../lib/auth-state.js";
 import { withLoginPreflight } from "../lib/auth-preflight.js";
 import { withLoginCleanup } from "../lib/auth-cleanup.js";
 import { loadAuthenticationInputs } from "../lib/auth-independent.js";
@@ -170,17 +171,20 @@ export function registerVoterRoutes(app) {
     const lvnTail = String(body.lvn || "anon").trim().slice(-6);
     const lvn = sanitizeInput(body.lvn || "");
     const code = sanitizeInput(body.code || "");
+    const atomic = c.env.AUTH_ATOMIC_STATE === "true";
+    const rate = (key,max) => atomic ? authState(c.env, "rate:"+key, "rate", {max,windowMs:900000}) : checkRateLimitKV(c.env,key,max,900,{shared:true});
+    const failed = uid => atomic ? authState(c.env,"account:"+uid,"failure") : recordFailedLoginKV(c.env,uid);
     let hashedLVN;
     const preflight = await withLoginPreflight({
-      parallel: c.env.AUTH_PARALLEL_LOCK === "true" && Boolean(lvn && code),
+      parallel: !atomic && c.env.AUTH_PARALLEL_LOCK === "true" && Boolean(lvn && code),
       loadLock: () => measure("account_lock", () => {
         hashedLVN = hashLVN(c.env, lvn);
-        return getLoginLockKV(c.env, hashedLVN);
+        return atomic ? authState(c.env,"account:"+hashedLVN,"check").then(r=>r.lockedUntil) : getLoginLockKV(c.env, hashedLVN);
       }),
       proceed: async readLock => {
     const [ipRl, failRl] = await Promise.all([
-      measure("login_rate_limit", () => checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900, { shared: true })),
-      measure("network_rate_limit", () => checkRateLimitKV(c.env, `vfail:${ip}`, 1000, 900, { shared: true }))
+      measure("login_rate_limit", () => rate(`vlogin:${ip}:${lvnTail}`, 15)),
+      measure("network_rate_limit", () => rate(`vfail:${ip}`, 1000))
     ]);
     if (ipRl.limited) return c.json({ error: "Too many login attempts for this LVN. Please try again in 15 minutes." }, 429);
     if (failRl.limited) return c.json({ error: "Too many failed login attempts from this network. Please try again later." }, 429);
@@ -216,18 +220,22 @@ export function registerVoterRoutes(app) {
     }
 
     if (!voter) {
-      await measure("failed_login_record", () => recordFailedLoginKV(c.env, hashedLVN));
+      await measure("failed_login_record", () => failed(hashedLVN));
       return c.json({ error: "Invalid Credentials." }, 401);
     }
 
     const ok = await measure("password_verification", () => verifyPasswordPBKDF2(code.toUpperCase(), String(voter.code || "")));
     if (!ok) {
-      await measure("failed_login_record", () => recordFailedLoginKV(c.env, hashedLVN));
+      await measure("failed_login_record", () => failed(hashedLVN));
       await measure("security_event", () => logSecurityEvent(c, "FAILED_LOGIN", { reason: "Invalid code" }));
       return c.json({ error: "Invalid Credentials." }, 401);
     }
+    if (atomic) {
+      const decision = await measure("failed_login_clear", () => authState(c.env,"account:"+hashedLVN,"success"));
+      if (!decision.allowed) return c.json({error:"Too many failed attempts. Please wait a few minutes and try again."},429);
+    }
     return withLoginCleanup(
-      () => measure("failed_login_clear", () => clearFailedLoginKV(c.env, hashedLVN)),
+      () => atomic ? Promise.resolve() : measure("failed_login_clear", () => clearFailedLoginKV(c.env, hashedLVN)),
       async () => {
 
     let loginVoter;
