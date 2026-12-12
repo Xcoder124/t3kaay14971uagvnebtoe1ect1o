@@ -50,7 +50,7 @@ export function registerAuthRoutes(app) {
   });
 
   app.post("/admin/login", async (c) => {
-    const rl = await checkRateLimitKV(c.env, `admlogin:${getClientIp(c)}`, 5, 900, { shared: true });
+    const rl = await checkRateLimitKV(c.env, `admlogin:${getClientIp(c)}`, 7, 900, { shared: true });
     if (rl.limited) return c.json({ error: "Too many login attempts. Please try again later." }, 429);
 
     const { idToken, captchaToken } = await c.req.json().catch(() => ({}));
