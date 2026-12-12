@@ -1,0 +1,140 @@
+
+> tsf-sslg-digital-election@2.0.0 test
+> node --test --test-reporter=tap tests/offline.test.mjs tests/aggregate-sync.test.mjs tests/auth-latency.test.mjs tests/auth-independent.test.mjs
+
+TAP version 13
+# Subtest: one transform covers ballot, grade and every selection; revocation reverses it
+ok 1 - one transform covers ballot, grade and every selection; revocation reverses it
+  ---
+  duration_ms: 8.404995
+  type: 'test'
+  ...
+# Subtest: legacy missing ballots remain a mismatch
+ok 2 - legacy missing ballots remain a mismatch
+  ---
+  duration_ms: 0.74188
+  type: 'test'
+  ...
+# Subtest: canonical retally baseline is preserved when new deltas are applied
+ok 3 - canonical retally baseline is preserved when new deltas are applied
+  ---
+  duration_ms: 0.388788
+  type: 'test'
+  ...
+# Subtest: configuration and voter start together; dependent operations wait for scope
+ok 4 - configuration and voter start together; dependent operations wait for scope
+  ---
+  duration_ms: 6.45581
+  type: 'test'
+  ...
+# Subtest: configuration failure retains precedence and prevents device operations
+ok 5 - configuration failure retains precedence and prevents device operations
+  ---
+  duration_ms: 0.829904
+  type: 'test'
+  ...
+# Subtest: voter failure propagates after all started operations finish
+ok 6 - voter failure propagates after all started operations finish
+  ---
+  duration_ms: 1.579246
+  type: 'test'
+  ...
+# Subtest: optional read failures preserve null fallbacks and missing voter stays null
+ok 7 - optional read failures preserve null fallbacks and missing voter stays null
+  ---
+  duration_ms: 0.454196
+  type: 'test'
+  ...
+# Subtest: each operation executes exactly once on successful requests
+ok 8 - each operation executes exactly once on successful requests
+  ---
+  duration_ms: 0.338111
+  type: 'test'
+  ...
+# Subtest: AUTH-01 telemetry records overlapping reads and dependent offsets
+ok 9 - AUTH-01 telemetry records overlapping reads and dependent offsets
+  ---
+  duration_ms: 3.446825
+  type: 'test'
+  ...
+# Subtest: success and early rejection preserve response identity and emit only timing metadata
+ok 10 - success and early rejection preserve response identity and emit only timing metadata
+  ---
+  duration_ms: 3.634259
+  type: 'test'
+  ...
+# Subtest: disabled by default, no clock or log access
+ok 11 - disabled by default, no clock or log access
+  ---
+  duration_ms: 1.008152
+  type: 'test'
+  ...
+# Subtest: parallel timing offsets overlap and are not summed
+ok 12 - parallel timing offsets overlap and are not summed
+  ---
+  duration_ms: 0.433324
+  type: 'test'
+  ...
+# Subtest: thrown error preserved, message never logged, status unknown
+ok 13 - thrown error preserved, message never logged, status unknown
+  ---
+  duration_ms: 2.002584
+  type: 'test'
+  ...
+# Subtest: caught operation failure and logging failure preserve response
+ok 14 - caught operation failure and logging failure preserve response
+  ---
+  duration_ms: 0.399294
+  type: 'test'
+  ...
+# Subtest: concurrent requests have independent meters
+ok 15 - concurrent requests have independent meters
+  ---
+  duration_ms: 0.620227
+  type: 'test'
+  ...
+# Subtest: unknown stage labels are not emitted
+ok 16 - unknown stage labels are not emitted
+  ---
+  duration_ms: 0.273263
+  type: 'test'
+  ...
+# Subtest: out-of-order lifecycle and voter projections preserve the latest source version
+ok 17 - out-of-order lifecycle and voter projections preserve the latest source version
+  ---
+  duration_ms: 0.919639
+  type: 'test'
+  ...
+# Subtest: cached roster from an earlier control revision or election is rejected
+ok 18 - cached roster from an earlier control revision or election is rejected
+  ---
+  duration_ms: 0.27772
+  type: 'test'
+  ...
+# Subtest: participation distinguishes historic, missed, current and unclassified records
+ok 19 - participation distinguishes historic, missed, current and unclassified records
+  ---
+  duration_ms: 0.197658
+  type: 'test'
+  ...
+# Subtest: queue admission is scoped and tickets expire while retaining ownership
+ok 20 - queue admission is scoped and tickets expire while retaining ownership
+  ---
+  duration_ms: 0.98677
+  type: 'test'
+  ...
+# Subtest: ordinary receipt recovery requires current participation, ownership and expiry
+ok 21 - ordinary receipt recovery requires current participation, ownership and expiry
+  ---
+  duration_ms: 2.609761
+  type: 'test'
+  ...
+1..21
+# tests 21
+# suites 0
+# pass 21
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 148.778029

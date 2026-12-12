@@ -1,3 +1,5 @@
+import { loadAuthenticationInputs } from "../lib/auth-independent.js";
+import { withAuthLatency } from "../lib/auth-latency.js";
 import { ballotAggregateWrite } from "../lib/aggregate-sync.js";
 import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
 import { scopedLoginVoter } from "../lib/election-baseline.js";
@@ -160,35 +162,35 @@ async function clearFailedLoginKV(env, hashedLVN) {
 }
 
 export function registerVoterRoutes(app) {
-  app.post("/verify", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+  app.post("/verify", withAuthLatency(async (c, measure) => {
+    const body = await measure("request_body", () => c.req.json()).catch(() => ({}));
     const ip = getClientIp(c);
     const lvnTail = String(body.lvn || "anon").trim().slice(-6);
     const [ipRl, failRl] = await Promise.all([
-      checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900, { shared: true }),
-      checkRateLimitKV(c.env, `vfail:${ip}`, 1000, 900, { shared: true })
+      measure("login_rate_limit", () => checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900, { shared: true })),
+      measure("network_rate_limit", () => checkRateLimitKV(c.env, `vfail:${ip}`, 1000, 900, { shared: true }))
     ]);
     if (ipRl.limited) return c.json({ error: "Too many login attempts for this LVN. Please try again in 15 minutes." }, 429);
     if (failRl.limited) return c.json({ error: "Too many failed login attempts from this network. Please try again later." }, 429);
 
-    if (!(await verifyCaptcha(c.env, body.captchaToken))) return c.json({ error: "Captcha verification failed" }, 403);
+    if (!(await measure("captcha", () => verifyCaptcha(c.env, body.captchaToken)))) return c.json({ error: "Captcha verification failed" }, 403);
 
     const lvn = sanitizeInput(body.lvn || "");
     const code = sanitizeInput(body.code || "");
     if (!lvn || !code) return c.json({ error: "Missing credentials." }, 400);
 
     const hashedLVN = hashLVN(c.env, lvn);
-    if (await getLoginLockKV(c.env, hashedLVN)) {
+    if (await measure("account_lock", () => getLoginLockKV(c.env, hashedLVN))) {
       return c.json({ error: "Too many failed attempts. Please wait a few minutes and try again." }, 429);
     }
 
     const deviceFingerprint = getAssistedDeviceFingerprint(c);
-    const unifiedConfig=await getUnifiedConfig(c.env);
-    const [deviceDoc, assistedSession, voter] = await Promise.all([
-      rtdbGet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}`).catch(() => null),
-      resolveAssistedDeviceForRequest(c).catch(() => null),
-      firestoreGet(c.env, `voters/${hashedLVN}`)
-    ]);
+    const { unifiedConfig, deviceDoc, assistedSession, voter } = await loadAuthenticationInputs({
+      loadConfig: () => measure("election_config", () => getUnifiedConfig(c.env)),
+      loadVoter: () => measure("voter_lookup", () => firestoreGet(c.env, `voters/${hashedLVN}`)),
+      loadDevice: config => measure("device_tracking_read", () => rtdbGet(c.env, `deviceTrackingByElection/${config.electionId}/${deviceFingerprint}`)),
+      loadAssisted: () => measure("assisted_device", () => resolveAssistedDeviceForRequest(c))
+    });
 
     // deviceTracking/{fingerprint}/{hashedLVN}: lastLoginMs  (RTDB: no per-write quota, atomic per child)
     const deviceLvns = deviceDoc && typeof deviceDoc === "object" ? Object.keys(deviceDoc) : [];
@@ -200,17 +202,17 @@ export function registerVoterRoutes(app) {
     }
 
     if (!voter) {
-      await recordFailedLoginKV(c.env, hashedLVN);
+      await measure("failed_login_record", () => recordFailedLoginKV(c.env, hashedLVN));
       return c.json({ error: "Invalid Credentials." }, 401);
     }
 
-    const ok = await verifyPasswordPBKDF2(code.toUpperCase(), String(voter.code || ""));
+    const ok = await measure("password_verification", () => verifyPasswordPBKDF2(code.toUpperCase(), String(voter.code || "")));
     if (!ok) {
-      await recordFailedLoginKV(c.env, hashedLVN);
-      await logSecurityEvent(c, "FAILED_LOGIN", { reason: "Invalid code" });
+      await measure("failed_login_record", () => recordFailedLoginKV(c.env, hashedLVN));
+      await measure("security_event", () => logSecurityEvent(c, "FAILED_LOGIN", { reason: "Invalid code" }));
       return c.json({ error: "Invalid Credentials." }, 401);
     }
-    await clearFailedLoginKV(c.env, hashedLVN);
+    await measure("failed_login_clear", () => clearFailedLoginKV(c.env, hashedLVN));
 
     let loginVoter;
     try { loginVoter=scopedLoginVoter(voter,unifiedConfig.electionId); }
@@ -219,19 +221,19 @@ export function registerVoterRoutes(app) {
 
     const isMockElectionLogin = unifiedConfig.operational.isMockElection === true;
     if (voter.isTrap === true) {
-      await logSecurityEvent(c, "HONEYTOKEN_USED", { method: "LOGIN_ATTEMPT" });
+      await measure("security_event", () => logSecurityEvent(c, "HONEYTOKEN_USED", { method: "LOGIN_ATTEMPT" }));
       if (isMockElectionLogin) {
         const csrfToken = crypto.randomBytes(32).toString("hex");
         const jti = crypto.randomBytes(16).toString("hex");
-        const sessionToken = await signJwtHS256(
+        const sessionToken = await measure("jwt_generation", () => signJwtHS256(
           { uid: hashedLVN, grade: voter.grade, role: "voter", csrfToken, jti, electionId: unifiedConfig.electionId, isMockElection: true },
           c.env.JWT_SECRET,
           3600
-        );
+        ));
         setCookie(c, "__session", sessionToken, { httpOnly: true, secure: true, sameSite: "None", path: "/", maxAge: 3600 });
         return c.json({ success: true, electionId: unifiedConfig.electionId, name: voter.name, grade: voter.grade, section: voter.section || "", csrfToken, isQueue: false, isMockElection: true });
       }
-      const fakeToken = await signJwtHS256({ uid: hashedLVN, grade: "12", role: "shadow_realm" }, c.env.JWT_SECRET, 3600);
+      const fakeToken = await measure("jwt_generation", () => signJwtHS256({ uid: hashedLVN, grade: "12", role: "shadow_realm" }, c.env.JWT_SECRET, 3600));
       return c.json({ name: "JOHN DOE (TEST)", grade: "12", section: "TEST", token: fakeToken, csrfToken: "" });
     }
 
@@ -242,9 +244,9 @@ export function registerVoterRoutes(app) {
     if (!loginAuth.allowed) {
       if (loginAuth.code === "ALREADY_VOTED") {
         if (isQueue && (voter.grade || unifiedConfig.operational.activeGrade)) {
-          await mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade || unifiedConfig.operational.activeGrade,uid:hashedLVN,action:"release"}).catch(() => {});
+          await measure("queue_release", () => mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade || unifiedConfig.operational.activeGrade,uid:hashedLVN,action:"release"})).catch(() => {});
         }
-        await logSecurityEvent(c, "DUPLICATE_VOTE_ATTEMPT", { hashedLVN });
+        await measure("security_event", () => logSecurityEvent(c, "DUPLICATE_VOTE_ATTEMPT", { hashedLVN }));
       }
       return c.json({ error: loginAuth.error, code: loginAuth.code }, loginAuth.status);
     }
@@ -252,10 +254,10 @@ export function registerVoterRoutes(app) {
     const hasQueueBypassDevice = !!(assistedSession?.data?.queueBypass === true);
 
     if (!deviceLvns.includes(hashedLVN)) {
-      await rtdbSet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}/${hashedLVN}`, nowMs).catch(() => {});
+      await measure("device_tracking_write", () => rtdbSet(c.env, `deviceTrackingByElection/${unifiedConfig.electionId}/${deviceFingerprint}/${hashedLVN}`, nowMs)).catch(() => {});
     }
 
-    const existingSession = await rtdbGet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`).catch(() => null);
+    const existingSession = await measure("session_read", () => rtdbGet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`)).catch(() => null);
     const limitMinutes = unifiedConfig.operational.votingTimeLimitMinutes || ElectionMgmt.DEFAULT_VOTING_TIME_LIMIT_MINUTES;
     let sessionStartedAtMs = nowMs;
     let sessionExpiresAtMs = nowMs + limitMinutes * 60 * 1000;
@@ -268,7 +270,7 @@ export function registerVoterRoutes(app) {
     }
     if (isQueue && !hasQueueBypassDevice) {
       try {
-        const queue = await mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade,uid:hashedLVN,action:"join",expiresAtMs:sessionExpiresAtMs});
+        const queue = await measure("queue_join", () => mutateQueue(c.env,{electionId:unifiedConfig.electionId,grade:voter.grade,uid:hashedLVN,action:"join",expiresAtMs:sessionExpiresAtMs}));
         const ticket = queue?.users?.[hashedLVN];
         if (!ticket || !["waiting","active"].includes(ticket.status)) return c.json({error:"Queue ticket unavailable.",code:"QUEUE_NOT_ADMITTED"},409);
         sessionExpiresAtMs = Math.min(sessionExpiresAtMs,ticket.expiresAtMs);
@@ -277,16 +279,16 @@ export function registerVoterRoutes(app) {
         return c.json({error:"Queue temporarily unavailable. Please try again.",code:"QUEUE_UNAVAILABLE"},503);
       }
     }
-    await rtdbSet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`, { electionId: unifiedConfig.electionId, startedAt: sessionStartedAtMs, lastSeenAt: nowMs, sessionExpiresAtMs });
+    await measure("session_write", () => rtdbSet(c.env, `activeSessionsByElection/${unifiedConfig.electionId}/${hashedLVN}`, { electionId: unifiedConfig.electionId, startedAt: sessionStartedAtMs, lastSeenAt: nowMs, sessionExpiresAtMs }));
 
     const csrfToken = crypto.randomBytes(32).toString("hex");
     const jti = crypto.randomBytes(16).toString("hex");
     const ttl = Math.max(60, Math.ceil((sessionExpiresAtMs - nowMs) / 1000) + 300);
-    const sessionToken = await signJwtHS256(
+    const sessionToken = await measure("jwt_generation", () => signJwtHS256(
       { uid: hashedLVN, grade: voter.grade, role: "voter", csrfToken, jti, electionId: unifiedConfig.electionId, sessionExpiresAtMs, queueBypass: hasQueueBypassDevice },
       c.env.JWT_SECRET,
       ttl
-    );
+    ));
 
     setCookie(c, "__session", sessionToken, { httpOnly: true, secure: true, sameSite: "None", path: "/", maxAge: 3600 });
     const ad = assistedSession?.data || null;
@@ -310,7 +312,7 @@ export function registerVoterRoutes(app) {
       assistedDeviceSharedPcLimit: hasQueueBypassDevice && ad.applyToOtherPcDevicesOnSameIp === true ? getSharedPcDeviceLimit(ad) : null,
       ...(isQueue && !hasQueueBypassDevice ? { queueKey: hashedLVN } : {})
     });
-  });
+  }));
 
   app.get("/voter/queue-status", requireAuth, requireRole("voter"), async (c) => {
     const u=c.get("user"); const scope=await requireElectionScope(c.env);

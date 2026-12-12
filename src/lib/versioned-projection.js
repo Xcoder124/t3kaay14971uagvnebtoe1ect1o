@@ -16,7 +16,7 @@ export async function publishLifecycleProjection(env, scope, config, lifecycle, 
   if (scope?.electionId !== config?.electionId || (scope.configVersion ?? 1) !== config.configVersion) throw new Error('STALE_CONFIG');
   const op=config.operational;
   for(const k of ['isLive','isPaused','isQueue','isMockElection']) if(typeof op?.[k] !== 'boolean') throw new Error('INVALID_PROJECTION');
-  const incoming={electionId:scope.electionId, configVersion:config.configVersion, sourceUpdateTime:versionKey(scope._updateTime), isLive:op.isLive,isPaused:op.isPaused,isQueue:op.isQueue,isMockElection:op.isMockElection,lifecycleState:lifecycle.state || 'UNCONFIGURED'};
+  const incoming={electionId:scope.electionId, configVersion:config.configVersion, sourceUpdateTime:versionKey(scope._updateTime), isLive:op.isLive,isPaused:op.isPaused,isQueue:op.isQueue,isMockElection:op.isMockElection,lifecycleState:lifecycle.state || 'UNCONFIGURED', votingClosesAtMs:config.schedule?.voting?.closesAtMs??null, canVoteNow:lifecycle.canVoteNow===true};
   return transaction(env,'status',current=>mergeLifecycleProjection(current,incoming));
 }
 export function rosterIdentity(scope, control) {

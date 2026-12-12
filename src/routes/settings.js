@@ -34,6 +34,27 @@ export async function repairLifecycleProjection(env, scope = null) {
   return publishLifecycleProjection(env,scope,cfg,ElectionMgmt.deriveElectionLifecycle(cfg,Date.now()));
 }
 
+// Persist scheduled closure once, with the same fences used by manual lifecycle changes.
+export async function ensureScheduledClosure(env, scope, {nowMs=Date.now(), expectedElectionId, readControl=readElectionControl, commit=firestoreCommit, project=publishLifecycleProjection}={}) {
+  scope ??= await requireElectionScope(env);
+  if(expectedElectionId && scope.electionId!==expectedElectionId) return scope;
+  const cfg=await loadUnifiedConfig(env,scope);
+  const v=cfg.schedule.voting;
+  if(cfg.operational.isMockElection || !(v.formallyClosed===true || (Number.isFinite(v.opensAtMs)&&Number.isFinite(v.closesAtMs)&&v.closesAtMs>v.opensAtMs&&nowMs>=v.closesAtMs))) return scope;
+  // A persisted marker is only written by the guarded closure below.
+  if(scope.schedule?.voting?.autoClosureCommitted===true && scope.isLive===false) return scope;
+  const control=await readControl(env,scope);
+  if(control.mode==='MAINTENANCE') return scope;
+  const next={...cfg,configVersion:cfg.configVersion+1,operational:{...cfg.operational,isLive:false,isPaused:false,isQueue:false},schedule:{...cfg.schedule,voting:{...v,formallyClosed:true,autoClosureCommitted:true}}};
+  const lifecycle=ElectionMgmt.deriveElectionLifecycle(next,nowMs);
+  const writes=buildLifecycleCommit(env,scope,control,next,lifecycle,'system:scheduled-closure');
+  const result=await commit(env,writes);
+  invalidate('unifiedConfig'); invalidate('dashboard:');
+  const updated={...scope,configVersion:next.configVersion,isLive:false,isPaused:false,isQueue:false,schedule:next.schedule,_updateTime:result[0]?.updateTime||result.commitTime};
+  try { await project(env,updated,next,lifecycle); } catch(err){console.error('[CLOSURE] RTDB projection pending',err?.message);}
+  return updated;
+}
+
 async function getActiveSessionCount(env,electionId) {
   const sessions = await rtdbGet(env, `activeSessionsByElection/${electionId}`).catch(() => ({}));
   if (!sessions || typeof sessions !== "object") return 0;

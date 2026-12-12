@@ -5,7 +5,7 @@ import { sessionMatchesElection } from "../lib/election-baseline.js";
 import { readElectionControl, ballotControlGuards } from "../lib/election-control.js";
 import { chainHeadPrecondition } from "../lib/chain-guards.js";
 import { assessResultOperation, selectInternalDashboard } from "../lib/result-safety.js";
-import { executeResultOperation, ResultOperationError, loadPublicResults, isResultClosed } from "../lib/result-operations.js";
+import { executeResultOperation, validateResultRequest, ResultOperationError, loadPublicResults, isResultClosed } from "../lib/result-operations.js";
 import { verifyChainCompleteness } from "../lib/chain-completeness.js";
 import { isBoundCandidateSnapshot, candidatePointerGuard } from "../lib/candidate-snapshot.js";
 import { loadChainSnapshot, loadReconciliationSnapshot, reconcileSnapshot } from "../lib/reconciliation.js";
@@ -46,7 +46,7 @@ import { invalidate, memo } from "../lib/cache.js";
 import { makeRecoveryRecord, recoveryWrite, readVerifiedElectionRecovery } from "../lib/recovery-store.js";
 import { getPublishedCandidatesPayload } from "./candidates.js";
 import { getQrKeyring } from "./qr.js";
-import { getUnifiedConfig } from "./settings.js";
+import { getUnifiedConfig, ensureScheduledClosure } from "./settings.js";
 import { checkRateLimitKV, getClientIp, isAdminRequest, logAdminAction, requireAdminKey, requireAuth, requireRole, requireSuperAdmin, verifyCSRF } from "../middleware/auth.js";
 
 const SHARD_COUNT = 64;
@@ -516,6 +516,7 @@ export function registerVotingRoutes(app) {
 
   app.post("/admin/retally/preview", requireAuth, requireRole("admin"), verifyCSRF, async (c) => {
     c.header("Cache-Control", "no-store");
+    await ensureScheduledClosure(c.env);
     const snapshot = await loadReconciliationSnapshot(c.env,{includeFence:true});
     const assessment = assessResultOperation(snapshot, "retally");
     const electionClosed = isResultClosed(snapshot.scope,snapshot.control,snapshot.readTime);
@@ -525,6 +526,8 @@ export function registerVotingRoutes(app) {
     c.header("Cache-Control", "no-store");
     const body = await c.req.json().catch(() => ({}));
     try {
+      validateResultRequest(operation,body,c.get("user")?.uid);
+      await ensureScheduledClosure(c.env,null,{expectedElectionId:body.electionId});
       const response = await executeResultOperation(c.env,{operation,body,actor:c.get("user")?.uid});
       invalidate("dashboard:");
       return c.json(response);

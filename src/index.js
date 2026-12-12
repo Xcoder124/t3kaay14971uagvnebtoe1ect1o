@@ -18,7 +18,7 @@ import { registerDiagnosticsRoutes, recordWorkerTelemetry } from "./routes/diagn
 import { registerWhitelistRoutes } from "./routes/whitelist.js";
 import { getQrKeyring, registerQrRoutes } from "./routes/qr.js";
 import { invalidate, runWithRouteContext } from "./lib/cache.js";
-import { getUnifiedConfig, repairLifecycleProjection } from "./routes/settings.js";
+import { getUnifiedConfig, repairLifecycleProjection, ensureScheduledClosure } from "./routes/settings.js";
 import {
   buildDeleteWrite,
   buildSetWrite,
@@ -127,6 +127,7 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   let configError = null;
   try {
     scope = await requireElectionScope(env);
+    scope = await ensureScheduledClosure(env,scope);
     cfg = await getUnifiedConfig(env, { scope });
   } catch (e) {
     if (e?.code === "FIRST_SETUP_REQUIRED") return;
