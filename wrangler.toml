@@ -33,6 +33,14 @@ persist = true
 [observability.issues]
 enabled = true
 
+[[durable_objects.bindings]]
+name = "AUTH_STATE"
+class_name = "AuthState"
+
+[[migrations]]
+tag = "auth-state-v1"
+new_sqlite_classes = ["AuthState"]
+
 # ...
 [vars]
 ADMIN_EMAIL = "admin@e-boto.web.app"
