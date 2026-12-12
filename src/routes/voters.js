@@ -1,3 +1,4 @@
+import { withLoginCleanup } from "../lib/auth-cleanup.js";
 import { loadAuthenticationInputs } from "../lib/auth-independent.js";
 import { withAuthLatency } from "../lib/auth-latency.js";
 import { ballotAggregateWrite } from "../lib/aggregate-sync.js";
@@ -212,7 +213,9 @@ export function registerVoterRoutes(app) {
       await measure("security_event", () => logSecurityEvent(c, "FAILED_LOGIN", { reason: "Invalid code" }));
       return c.json({ error: "Invalid Credentials." }, 401);
     }
-    await measure("failed_login_clear", () => clearFailedLoginKV(c.env, hashedLVN));
+    return withLoginCleanup(
+      () => measure("failed_login_clear", () => clearFailedLoginKV(c.env, hashedLVN)),
+      async () => {
 
     let loginVoter;
     try { loginVoter=scopedLoginVoter(voter,unifiedConfig.electionId); }
@@ -312,6 +315,8 @@ export function registerVoterRoutes(app) {
       assistedDeviceSharedPcLimit: hasQueueBypassDevice && ad.applyToOtherPcDevicesOnSameIp === true ? getSharedPcDeviceLimit(ad) : null,
       ...(isQueue && !hasQueueBypassDevice ? { queueKey: hashedLVN } : {})
     });
+      }
+    );
   }));
 
   app.get("/voter/queue-status", requireAuth, requireRole("voter"), async (c) => {
