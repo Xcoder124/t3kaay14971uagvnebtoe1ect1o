@@ -1,3 +1,4 @@
+import { authRtdb } from "../lib/auth-rtdb.js";
 import { authState } from "../lib/auth-state.js";
 import { withLoginPreflight } from "../lib/auth-preflight.js";
 import { withLoginCleanup } from "../lib/auth-cleanup.js";
@@ -171,15 +172,17 @@ export function registerVoterRoutes(app) {
     const lvnTail = String(body.lvn || "anon").trim().slice(-6);
     const lvn = sanitizeInput(body.lvn || "");
     const code = sanitizeInput(body.code || "");
-    const atomic = c.env.AUTH_ATOMIC_STATE === "true";
-    const rate = (key,max) => atomic ? authState(c.env, "rate:"+key, "rate", {max,windowMs:900000}) : checkRateLimitKV(c.env,key,max,900,{shared:true});
-    const failed = uid => atomic ? authState(c.env,"account:"+uid,"failure") : recordFailedLoginKV(c.env,uid);
+    const useRtdb = c.env.AUTH_STATE_BACKEND === "rtdb";
+    const atomic = useRtdb || c.env.AUTH_ATOMIC_STATE === "true";
+    const state = useRtdb ? authRtdb : authState;
+    const rate = (key,max) => atomic ? state(c.env, "rate:"+key, "rate", {max,windowMs:900000}) : checkRateLimitKV(c.env,key,max,900,{shared:true});
+    const failed = uid => atomic ? state(c.env,"account:"+uid,"failure") : recordFailedLoginKV(c.env,uid);
     let hashedLVN;
     const preflight = await withLoginPreflight({
-      parallel: !atomic && c.env.AUTH_PARALLEL_LOCK === "true" && Boolean(lvn && code),
+      parallel: (atomic ? c.env.AUTH_ATOMIC_PARALLEL_LOCK === "true" : c.env.AUTH_PARALLEL_LOCK === "true") && Boolean(lvn && code),
       loadLock: () => measure("account_lock", () => {
         hashedLVN = hashLVN(c.env, lvn);
-        return atomic ? authState(c.env,"account:"+hashedLVN,"check").then(r=>r.lockedUntil) : getLoginLockKV(c.env, hashedLVN);
+        return atomic ? state(c.env,"account:"+hashedLVN,"check").then(r=>r.lockedUntil) : getLoginLockKV(c.env, hashedLVN);
       }),
       proceed: async readLock => {
     const [ipRl, failRl] = await Promise.all([
@@ -231,7 +234,7 @@ export function registerVoterRoutes(app) {
       return c.json({ error: "Invalid Credentials." }, 401);
     }
     if (atomic) {
-      const decision = await measure("failed_login_clear", () => authState(c.env,"account:"+hashedLVN,"success"));
+      const decision = await measure("failed_login_clear", () => state(c.env,"account:"+hashedLVN,"success"));
       if (!decision.allowed) return c.json({error:"Too many failed attempts. Please wait a few minutes and try again."},429);
     }
     return withLoginCleanup(
