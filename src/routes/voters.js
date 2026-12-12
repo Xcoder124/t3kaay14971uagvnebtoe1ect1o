@@ -1,3 +1,4 @@
+import { bindingCall, measureBackground } from "../lib/read-telemetry.js";
 import { sessionRecord, persistLoginSession } from "../lib/auth-session.js";
 import { authRtdb } from "../lib/auth-rtdb.js";
 import { authState } from "../lib/auth-state.js";
@@ -146,7 +147,7 @@ function verifySubmitToken(env, token, jti) {
 
 async function getLoginLockKV(env, hashedLVN) {
   if (!env.EBOTO_CACHE) return 0;
-  const raw = await env.EBOTO_CACHE.get(`vlock:${hashedLVN}`, "json").catch(() => null);
+  const raw = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', `vlock:${hashedLVN}`, "json").catch(() => null);
   if (raw && raw.lockedUntil && raw.lockedUntil > Date.now()) return raw.lockedUntil;
   return 0;
 }
@@ -155,15 +156,15 @@ async function recordFailedLoginKV(env, hashedLVN) {
   if (!env.EBOTO_CACHE) return;
   const key = `vlock:${hashedLVN}`;
   const now = Date.now();
-  let rec = await env.EBOTO_CACHE.get(key, "json").catch(() => null);
+  let rec = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', key, "json").catch(() => null);
   if (!rec || now - rec.firstAt > 15 * 60 * 1000) rec = { count: 0, firstAt: now, lockedUntil: 0 };
   rec.count++;
   if (rec.count >= 5) rec.lockedUntil = now + 10 * 60 * 1000;
-  await env.EBOTO_CACHE.put(key, JSON.stringify(rec), { expirationTtl: 900 });
+  await bindingCall(env.EBOTO_CACHE, 'kv', 'put', key, JSON.stringify(rec), { expirationTtl: 900 });
 }
 
 async function clearFailedLoginKV(env, hashedLVN) {
-  if (env.EBOTO_CACHE) await env.EBOTO_CACHE.delete(`vlock:${hashedLVN}`).catch(() => {});
+  if (env.EBOTO_CACHE) await bindingCall(env.EBOTO_CACHE, 'kv', 'delete', `vlock:${hashedLVN}`).catch(() => {});
 }
 
 export function registerVoterRoutes(app) {
@@ -779,12 +780,12 @@ export function registerVoterRoutes(app) {
     if (writes.length > 0) {
       const commit = await commitAdministrativeMutation(c.env, scope, control, writes);
       const status = { electionId: scope.electionId, hasVoted: false, isMissed: true, integrityStatus: "PENDING", updatedAt: coarseMillis(nowMs) };
-      c.executionCtx.waitUntil((async () => {
+      c.executionCtx.waitUntil(measureBackground('/admin/session/end', async () => {
         for (let i = 0; i < missedIds.length; i += 12) {
           await Promise.all(missedIds.slice(i, i + 12).map(id =>
             publishVoterProjection(c.env, id, commit.commitTime, status).catch(() => {})));
         }
-      })());
+      }));
     }
     await logAdminAction(c, "SESSION_END", { count: writes.length });
     return c.json({ success: true, count: writes.length });

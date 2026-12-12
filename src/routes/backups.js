@@ -1,3 +1,4 @@
+import { bindingCall } from "../lib/read-telemetry.js";
 import crypto from "node:crypto";
 import {
   buildSetWrite,
@@ -84,7 +85,7 @@ export function registerBackupRoutes(app) {
     const key = `archives/${name.replace(/[^a-zA-Z0-9._-]+/g, "-")}-${createdAtMs}-${hash.slice(0, 8)}.enc.json`;
     const sizeBytes = textEncoder.encode(encrypted).length;
 
-    await c.env.BACKUP_BUCKET.put(key, encrypted, {
+    await bindingCall(c.env.BACKUP_BUCKET, 'r2', 'put', key, encrypted, {
       httpMetadata: { contentType: "application/json" },
       customMetadata: { sha256: hash }
     });
@@ -112,7 +113,7 @@ export function registerBackupRoutes(app) {
     const id = sanitizeInput(c.req.param("id") || "");
     const doc = await firestoreGet(c.env, `backup_history/${encodeURIComponent(id)}`);
     if (!doc || !doc.key) return c.json({ error: "Backup record not found." }, 404);
-    const obj = await c.env.BACKUP_BUCKET.get(doc.key);
+    const obj = await bindingCall(c.env.BACKUP_BUCKET, 'r2', 'get', doc.key);
     if (!obj) return c.json({ error: "Backup object not found in R2." }, 404);
     const filename = `${String(doc.name || "backup").replace(/[^a-zA-Z0-9._-]+/g, "-")}.enc.json`;
     return new Response(obj.body, {

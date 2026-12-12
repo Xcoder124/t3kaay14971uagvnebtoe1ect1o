@@ -1,3 +1,4 @@
+import { trackedFetch } from "./read-telemetry.js";
 // Edge-compatible crypto, sanitization, device fingerprinting, and external fetch helpers (nodejs_compat)
 import crypto from "node:crypto";
 
@@ -271,7 +272,7 @@ export function isVotingPcDeviceRequest(c) {
 export async function verifyCaptcha(env, token) {
   if (!token || typeof token !== "string") return false;
   try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    const res = await trackedFetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token })
@@ -290,7 +291,7 @@ export async function sendEmailViaEmailJS(env, templateParams, templateIdOverrid
   if (!serviceId || !templateId || !publicKey) return { sent: false, skipped: true };
   const payload = { service_id: serviceId, template_id: templateId, user_id: publicKey, template_params: templateParams || {} };
   if (env.EMAILJS_PRIVATE_KEY) payload.accessToken = env.EMAILJS_PRIVATE_KEY;
-  await fetch("https://api.emailjs.com/api/v1/email/send", {
+  await trackedFetch("https://api.emailjs.com/api/v1/email/send", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)

@@ -1,3 +1,4 @@
+import { bindingCall } from "../lib/read-telemetry.js";
 import { getCookie } from "hono/cookie";
 import { firestoreAdd, firestoreGet, firestoreSet, verifyJwtHS256 } from "../lib/firebase.js";
 import { deriveSubkey, normalizeClientIp, timingSafeEqualString } from "../lib/crypto.js";
@@ -24,7 +25,7 @@ export function getClientIp(c) {
 // Admin/staff tokens (`strict`): KV, then Firestore, so revocation is immediate everywhere.
 export async function isJtiRevoked(env, jti, { strict = false } = {}) {
   if (!jti) return false;
-  const kvHit = () => memo(`jti:${jti}`, 30_000, async () => !!(await env.EBOTO_CACHE.get(`revoked_jti:${jti}`).catch(() => null)));
+  const kvHit = () => memo(`jti:${jti}`, 30_000, async () => !!(await bindingCall(env.EBOTO_CACHE, 'kv', 'get', `revoked_jti:${jti}`).catch(() => null)));
   if (env.EBOTO_CACHE) {
     if (await kvHit()) return true;
     if (!strict) return false;
@@ -35,7 +36,7 @@ export async function isJtiRevoked(env, jti, { strict = false } = {}) {
 
 export async function revokeJti(env, jti) {
   if (!jti) return;
-  if (env.EBOTO_CACHE) await env.EBOTO_CACHE.put(`revoked_jti:${jti}`, "1", { expirationTtl: 86400 });
+  if (env.EBOTO_CACHE) await bindingCall(env.EBOTO_CACHE, 'kv', 'put', `revoked_jti:${jti}`, "1", { expirationTtl: 86400 });
   await firestoreSet(env, `revoked_jtis/${encodeURIComponent(jti)}`, {
     revokedAtMs: Date.now(),
     expiresAtMs: Date.now() + 86400_000

@@ -1,3 +1,4 @@
+import { bindingCall, countResource, rtdbFetch, trackedFetch } from "./read-telemetry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { trackedRead } from "./read-telemetry.js";
 import { markQuotaExhausted, recordFirestoreRead } from "./cache.js";
@@ -84,7 +85,7 @@ export async function getGoogleAccessToken(env, extraScopes = []) {
 async function loadGoogleAccessToken(env, extraScopes = []) {
   const cacheKey = extraScopes.length ? `google_oauth_${extraScopes.join("_")}` : "google_oauth_access_token";
   if (env.EBOTO_CACHE) {
-    const cached = await env.EBOTO_CACHE.get(cacheKey);
+    const cached = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', cacheKey);
     if (cached) return cached;
   }
   const scopes = [
@@ -113,14 +114,14 @@ async function loadGoogleAccessToken(env, extraScopes = []) {
   );
   const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, textEncoder.encode(unsigned));
   const assertion = `${unsigned}.${b64url(new Uint8Array(sig))}`;
-  const res = await fetch("https://oauth2.googleapis.com/token", {
+  const res = await trackedFetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
   });
   const data = await res.json();
   if (!res.ok || !data.access_token) throw new Error(`Google OAuth failed: ${data.error_description || data.error || res.status}`);
-  if (env.EBOTO_CACHE) await env.EBOTO_CACHE.put(cacheKey, data.access_token, { expirationTtl: 3000 });
+  if (env.EBOTO_CACHE) await bindingCall(env.EBOTO_CACHE, 'kv', 'put', cacheKey, data.access_token, { expirationTtl: 3000 });
   return data.access_token;
 }
 
@@ -137,7 +138,7 @@ export async function verifyFirebaseIdToken(env, idToken) {
     }
   } catch {}
 
-  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
+  const res = await trackedFetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ idToken })
@@ -167,7 +168,7 @@ export async function verifyFirebaseIdToken(env, idToken) {
 export async function firebaseListUsers(env, maxResults = 100) {
   const token = await getGoogleAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/accounts:batchGet?maxResults=${maxResults}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await trackedFetch(url, { headers: { Authorization: `Bearer ${token}` } });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || "Failed to list Firebase users");
   return (data.users || []).map((u) => {
@@ -180,7 +181,7 @@ export async function firebaseListUsers(env, maxResults = 100) {
 export async function firebaseGetUserByEmail(env, email) {
   const token = await getGoogleAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/accounts:lookup`;
-  const res = await fetch(url, {
+  const res = await trackedFetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ email: [email] })
@@ -197,7 +198,7 @@ export async function firebaseGetUserByEmail(env, email) {
 export async function firebaseSetCustomClaims(env, uid, claims) {
   const token = await getGoogleAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/accounts:update`;
-  const res = await fetch(url, {
+  const res = await trackedFetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ localId: uid, customAttributes: JSON.stringify(claims || {}) })
@@ -212,7 +213,7 @@ export async function firebaseCreateUser(env, { email, password, displayName }) 
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/accounts`;
   const body = { email, password, emailVerified: true };
   if (displayName) body.displayName = displayName;
-  const res = await fetch(url, {
+  const res = await trackedFetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body)
@@ -229,7 +230,7 @@ export async function firebaseUpdateUser(env, uid, { password, displayName, emai
   if (password !== undefined) body.password = password;
   if (displayName !== undefined) body.displayName = displayName;
   if (emailVerified !== undefined) body.emailVerified = emailVerified;
-  const res = await fetch(url, {
+  const res = await trackedFetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body)
@@ -242,7 +243,7 @@ export async function firebaseUpdateUser(env, uid, { password, displayName, emai
 export async function firebaseDeleteUser(env, uid) {
   const token = await getGoogleAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/accounts:delete`;
-  const res = await fetch(url, {
+  const res = await trackedFetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ localId: uid })
@@ -438,13 +439,14 @@ export async function firestoreAdd(env, collection, obj) {
   const token = await getGoogleAccessToken(env);
   const fields = {};
   for (const [k, v] of Object.entries(obj || {})) if (v !== undefined) fields[k] = toFirestoreValue(v);
-  const res = await fetch(`${firestoreBase(env)}/${collection}`, {
+  const res = await trackedFetch(`${firestoreBase(env)}/${collection}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `Firestore add ${collection} failed`);
+  countResource('firestoreWrites');
   return fromFirestoreDoc(data);
 }
 
@@ -459,22 +461,24 @@ export async function firestoreSet(env, docPath, obj, merge = true) {
     }
   }
   const qs = merge && maskParams.length ? `?${maskParams.join("&")}` : "";
-  const res = await fetch(`${firestoreBase(env)}/${docPath}${qs}`, {
+  const res = await trackedFetch(`${firestoreBase(env)}/${docPath}${qs}`, {
     method: "PATCH",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ fields })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `Firestore set ${docPath} failed`);
+  countResource('firestoreWrites');
   return fromFirestoreDoc(data);
 }
 
 export async function firestoreDelete(env, docPath) {
   const token = await getGoogleAccessToken(env);
-  const res = await fetch(`${firestoreBase(env)}/${docPath}`, {
+  const res = await trackedFetch(`${firestoreBase(env)}/${docPath}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` }
   });
+  if (res.ok) countResource('firestoreDeletes');
   if (!res.ok && res.status !== 404) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data?.error?.message || `Firestore delete ${docPath} failed`);
@@ -489,7 +493,7 @@ export async function firestoreCommit(env, writes) {
   const results = [];
   for (let i = 0; i < writes.length; i += 400) {
     const chunk = writes.slice(i, i + 400);
-    const res = await fetch(url, {
+    const res = await trackedFetch(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ writes: chunk })
@@ -500,6 +504,10 @@ export async function firestoreCommit(env, writes) {
       const err = new Error(msg);
       err.status = data?.error?.status || res.status;
       throw err;
+    }
+    for (const write of chunk) {
+      if (write.delete) countResource('firestoreDeletes');
+      else if (write.update || write.transform) countResource('firestoreWrites');
     }
     if (Array.isArray(data.writeResults)) results.push(...data.writeResults);
     results.commitTime = data.commitTime;
@@ -644,14 +652,14 @@ function rtdbUrl(env, path) {
 
 export async function rtdbGet(env, path) {
   const token = await getGoogleAccessToken(env);
-  const res = await fetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`);
+  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`);
   if (!res.ok) throw new Error(`RTDB get ${path} failed (${res.status})`);
   return res.json();
 }
 
 export async function rtdbSet(env, path, data) {
   const token = await getGoogleAccessToken(env);
-  const res = await fetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, {
+  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data)
@@ -662,7 +670,7 @@ export async function rtdbSet(env, path, data) {
 
 export async function rtdbUpdate(env, path, data) {
   const token = await getGoogleAccessToken(env);
-  const res = await fetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, {
+  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data)
@@ -673,7 +681,7 @@ export async function rtdbUpdate(env, path, data) {
 
 export async function rtdbRemove(env, path) {
   const token = await getGoogleAccessToken(env);
-  const res = await fetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, { method: "DELETE" });
+  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`RTDB delete ${path} failed (${res.status})`);
 }
 
@@ -682,14 +690,16 @@ export async function rtdbTransaction(env, path, updater, maxRetries = 5) {
   const token = await getGoogleAccessToken(env);
   const url = `${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`;
   for (let i = 0; i < maxRetries; i++) {
-    const getRes = await fetch(url, { headers: { "X-Firebase-ETag": "true" } });
+    countResource('rtdbTransactionAttempts');
+    if (i > 0) countResource('rtdbTransactionRetries');
+    const getRes = await rtdbFetch(url, { headers: { "X-Firebase-ETag": "true" } });
     if (!getRes.ok) throw new Error(`RTDB tx get ${path} failed (${getRes.status})`);
     const etag = getRes.headers.get("ETag");
     if (!etag) throw new Error(`RTDB transaction ETag missing on ${path}`);
     const curVal = await getRes.json();
     const nextVal = updater(curVal);
     if (Object.is(nextVal, curVal)) return curVal;
-    const putRes = await fetch(url, {
+    const putRes = await rtdbFetch(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json", "If-Match": etag },
       body: JSON.stringify(nextVal)
