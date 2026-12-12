@@ -1,3 +1,4 @@
+import { withLoginPreflight } from "../lib/auth-preflight.js";
 import { withLoginCleanup } from "../lib/auth-cleanup.js";
 import { loadAuthenticationInputs } from "../lib/auth-independent.js";
 import { withAuthLatency } from "../lib/auth-latency.js";
@@ -167,6 +168,16 @@ export function registerVoterRoutes(app) {
     const body = await measure("request_body", () => c.req.json()).catch(() => ({}));
     const ip = getClientIp(c);
     const lvnTail = String(body.lvn || "anon").trim().slice(-6);
+    const lvn = sanitizeInput(body.lvn || "");
+    const code = sanitizeInput(body.code || "");
+    let hashedLVN;
+    const preflight = await withLoginPreflight({
+      parallel: c.env.AUTH_PARALLEL_LOCK === "true" && Boolean(lvn && code),
+      loadLock: () => measure("account_lock", () => {
+        hashedLVN = hashLVN(c.env, lvn);
+        return getLoginLockKV(c.env, hashedLVN);
+      }),
+      proceed: async readLock => {
     const [ipRl, failRl] = await Promise.all([
       measure("login_rate_limit", () => checkRateLimitKV(c.env, `vlogin:${ip}:${lvnTail}`, 15, 900, { shared: true })),
       measure("network_rate_limit", () => checkRateLimitKV(c.env, `vfail:${ip}`, 1000, 900, { shared: true }))
@@ -176,14 +187,16 @@ export function registerVoterRoutes(app) {
 
     if (!(await measure("captcha", () => verifyCaptcha(c.env, body.captchaToken)))) return c.json({ error: "Captcha verification failed" }, 403);
 
-    const lvn = sanitizeInput(body.lvn || "");
-    const code = sanitizeInput(body.code || "");
     if (!lvn || !code) return c.json({ error: "Missing credentials." }, 400);
 
-    const hashedLVN = hashLVN(c.env, lvn);
-    if (await measure("account_lock", () => getLoginLockKV(c.env, hashedLVN))) {
+    if (await readLock()) {
       return c.json({ error: "Too many failed attempts. Please wait a few minutes and try again." }, 429);
     }
+
+        return null;
+      }
+    });
+    if (preflight) return preflight;
 
     const deviceFingerprint = getAssistedDeviceFingerprint(c);
     const { unifiedConfig, deviceDoc, assistedSession, voter } = await loadAuthenticationInputs({
