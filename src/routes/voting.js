@@ -1,3 +1,4 @@
+import { measureBackground } from "../lib/read-telemetry.js";
 import { ballotAggregateWrite, projectAggregate } from "../lib/aggregate-sync.js";
 import { publishVoterProjection } from "../lib/versioned-projection.js";
 import {mutateQueue,readQueueStatus} from "../lib/election-queue.js";
@@ -361,16 +362,18 @@ export function registerVotingRoutes(app) {
       return c.json({ error: "Concurrent or duplicate ballot submission detected. Please retry.", code: "BALLOT_COMMIT_CONFLICT" }, 409);
     }
 
-    const postTasks = [
-      publishVoterProjection(c.env, hashedLVN, committed.commitTime, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
-      rtdbRemove(c.env, `activeSessionsByElection/${scope.electionId}/${hashedLVN}`).catch(() => {})
-    ];
-    if (unifiedConfig.operational.isQueue === true) {
-      postTasks.push(mutateQueue(c.env,{electionId:scope.electionId,grade,uid:hashedLVN,action:"release"}).catch(()=>{}));
-    }
+    c.executionCtx.waitUntil(measureBackground('/vote', async () => {
+      const postTasks = [
+        publishVoterProjection(c.env, hashedLVN, committed.commitTime, { electionId: scope.electionId, hasVoted: true, isMissed: false, integrityStatus: "VALID", updatedAt: coarseMillis(nowMs) }).catch(() => {}),
+        rtdbRemove(c.env, `activeSessionsByElection/${scope.electionId}/${hashedLVN}`).catch(() => {})
+      ];
+      if (unifiedConfig.operational.isQueue === true) {
+        postTasks.push(mutateQueue(c.env,{electionId:scope.electionId,grade,uid:hashedLVN,action:"release"}).catch(()=>{}));
+      }
+      await Promise.all(postTasks);
+    }));
     invalidate("dashboard:");
     invalidate("pubrec:");
-    c.executionCtx.waitUntil(Promise.all(postTasks));
 
     return c.json({ success: true, receipt, hash: currentHash, shardId, replayed: false });
   });

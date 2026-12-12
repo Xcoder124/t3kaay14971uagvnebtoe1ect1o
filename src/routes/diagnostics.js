@@ -1,3 +1,4 @@
+import { bindingCall, trackedFetch } from "../lib/read-telemetry.js";
 import { getReadMeterSnapshot, isQuotaExhausted, markQuotaExhausted, memo } from "../lib/cache.js";
 import {
   firestoreAdd,
@@ -36,16 +37,16 @@ export function recordWorkerTelemetry(route, status, ms) {
 
 async function getUsdToPhpRate(env) {
   if (env.EBOTO_CACHE) {
-    const cached = await env.EBOTO_CACHE.get("fx_usd_php", "json").catch(() => null);
+    const cached = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', "fx_usd_php", "json").catch(() => null);
     if (cached && Number.isFinite(cached.rate)) return cached.rate;
   }
   try {
-    const res = await fetch("https://open.er-api.com/v6/latest/USD");
+    const res = await trackedFetch("https://open.er-api.com/v6/latest/USD");
     const data = await res.json();
     const rate = Number(data?.rates?.PHP);
     if (Number.isFinite(rate) && rate > 0) {
       if (env.EBOTO_CACHE) {
-        await env.EBOTO_CACHE.put("fx_usd_php", JSON.stringify({ rate }), { expirationTtl: 21600 }).catch(() => {});
+        await bindingCall(env.EBOTO_CACHE, 'kv', 'put', "fx_usd_php", JSON.stringify({ rate }), { expirationTtl: 21600 }).catch(() => {});
       }
       return rate;
     }
@@ -57,12 +58,12 @@ async function getUsdToPhpRate(env) {
 
 async function getCloudflareProviderStatus(env) {
   if (env.EBOTO_CACHE) {
-    const cached = await env.EBOTO_CACHE.get("cf_status_summary", "json").catch(() => null);
+    const cached = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', "cf_status_summary", "json").catch(() => null);
     if (cached) return cached;
   }
   const fallback = { indicator: "none", description: "All Systems Operational", updatedAt: Date.now() };
   try {
-    const res = await fetch("https://www.cloudflarestatus.com/api/v2/status.json");
+    const res = await trackedFetch("https://www.cloudflarestatus.com/api/v2/status.json");
     if (res.ok) {
       const data = await res.json();
       if (data?.status) {
@@ -72,7 +73,7 @@ async function getCloudflareProviderStatus(env) {
           updatedAt: Date.now()
         };
         if (env.EBOTO_CACHE) {
-          await env.EBOTO_CACHE.put("cf_status_summary", JSON.stringify(out), { expirationTtl: 300 }).catch(() => {});
+          await bindingCall(env.EBOTO_CACHE, 'kv', 'put', "cf_status_summary", JSON.stringify(out), { expirationTtl: 300 }).catch(() => {});
         }
         return out;
       }
@@ -90,7 +91,7 @@ async function queryCloudMonitoringMetric(token, projectId, filter, startTime, e
   url.searchParams.set("interval.endTime", endTime);
   url.searchParams.set("aggregation.alignmentPeriod", "3600s");
   url.searchParams.set("aggregation.perSeriesAligner", "ALIGN_SUM");
-  const res = await fetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
+  const res = await trackedFetch(url.toString(), { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 403) { const error = new Error("Monitoring access denied"); error.monitoringDenied = true; throw error; }
   if (!res.ok) return null;
   const data = await res.json();
@@ -365,7 +366,7 @@ export function registerDiagnosticsRoutes(app) {
   app.get("/api/admin/firebase-usage", requireAuth, requireRole("admin"), async (c) => {
     const forceRefresh = c.req.query("refresh") === "1";
     if (!forceRefresh && c.env.EBOTO_CACHE) {
-      const cached = await c.env.EBOTO_CACHE.get("firebase_usage_cache", "json").catch(() => null);
+      const cached = await bindingCall(c.env.EBOTO_CACHE, 'kv', 'get', "firebase_usage_cache", "json").catch(() => null);
       if (cached) {
         c.header("Cache-Control", "no-store");
         return c.json(cached);
@@ -396,7 +397,7 @@ export function registerDiagnosticsRoutes(app) {
     let source = "Cloudflare Worker + Firebase REST Telemetry";
 
     const monitoringBackoffKey = `monitoring_denied:${c.env.FIREBASE_PROJECT_ID}`;
-    const monitoringBlocked = c.env.EBOTO_CACHE && await c.env.EBOTO_CACHE.get(monitoringBackoffKey).catch(() => null);
+    const monitoringBlocked = c.env.EBOTO_CACHE && await bindingCall(c.env.EBOTO_CACHE, 'kv', 'get', monitoringBackoffKey).catch(() => null);
     try {
       if (!monitoringBlocked) {
       const token = await getGoogleAccessToken(c.env, [
@@ -416,7 +417,7 @@ export function registerDiagnosticsRoutes(app) {
       }
     } catch (error) {
       if (error.monitoringDenied && c.env.EBOTO_CACHE) {
-        await c.env.EBOTO_CACHE.put(monitoringBackoffKey, "1", { expirationTtl: 300 }).catch(() => {});
+        await bindingCall(c.env.EBOTO_CACHE, 'kv', 'put', monitoringBackoffKey, "1", { expirationTtl: 300 }).catch(() => {});
       }
       // Monitoring API scope optional; use REST counts.
     }
@@ -424,7 +425,7 @@ export function registerDiagnosticsRoutes(app) {
     let r2Bytes = 0;
     let r2Objects = 0;
     if (c.env.BACKUP_BUCKET) {
-      const listed = await c.env.BACKUP_BUCKET.list({ limit: 500 }).catch(() => ({ objects: [] }));
+      const listed = await bindingCall(c.env.BACKUP_BUCKET, 'r2', 'list', { limit: 500 }).catch(() => ({ objects: [] }));
       for (const obj of listed.objects || []) {
         r2Bytes += Number(obj.size || 0);
         r2Objects++;
@@ -462,7 +463,7 @@ export function registerDiagnosticsRoutes(app) {
     };
 
     if (c.env.EBOTO_CACHE) {
-      await c.env.EBOTO_CACHE.put("firebase_usage_cache", JSON.stringify(payload), { expirationTtl: 60 }).catch(() => {});
+      await bindingCall(c.env.EBOTO_CACHE, 'kv', 'put', "firebase_usage_cache", JSON.stringify(payload), { expirationTtl: 60 }).catch(() => {});
     }
 
     c.header("Cache-Control", "no-store");

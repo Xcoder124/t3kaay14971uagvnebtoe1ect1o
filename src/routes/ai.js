@@ -1,3 +1,4 @@
+import { bindingCall, trackedFetch } from "../lib/read-telemetry.js";
 import { requireElectionScope } from "../lib/election-scope.js";
 import { readElectionControl, commitAdministrativeMutation } from "../lib/election-control.js";
 import crypto from "node:crypto";
@@ -37,7 +38,7 @@ async function checkDeviceLimitKV(c) {
   const key = await getAiDeviceKey(c);
   let attempts = 0;
   if (c.env.EBOTO_CACHE) {
-    const raw = await c.env.EBOTO_CACHE.get(key);
+    const raw = await bindingCall(c.env.EBOTO_CACHE, 'kv', 'get', key);
     attempts = Number(raw || 0) || 0;
   } else {
     const entry = fallbackDeviceAttempts.get(key);
@@ -54,7 +55,7 @@ async function checkDeviceLimitKV(c) {
 async function trackDeviceAttemptKV(c, key, currentAttempts) {
   const nextAttempts = currentAttempts + 1;
   if (c.env.EBOTO_CACHE) {
-    await c.env.EBOTO_CACHE.put(key, String(nextAttempts), { expirationTtl: 86400 });
+    await bindingCall(c.env.EBOTO_CACHE, 'kv', 'put', key, String(nextAttempts), { expirationTtl: 86400 });
   } else {
     fallbackDeviceAttempts.set(key, { attempts: nextAttempts, expiresAt: Date.now() + 86400_000 });
   }
@@ -161,7 +162,7 @@ export function registerAiRoutes(app) {
       if (writes.length > 0) {
         await commitAdministrativeMutation(c.env, scope, control, writes);
         if (c.env.EBOTO_CACHE) {
-          await c.env.EBOTO_CACHE.delete("voters_static_cache").catch(() => {});
+          await bindingCall(c.env.EBOTO_CACHE, 'kv', 'delete', "voters_static_cache").catch(() => {});
         }
       }
 
@@ -245,7 +246,7 @@ export function registerAiRoutes(app) {
 
     const cleanName = sanitizeInput(rawName);
     try {
-      const res = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+      const res = await trackedFetch("https://integrate.api.nvidia.com/v1/chat/completions", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${c.env.NVIDIA_API_KEY}`,

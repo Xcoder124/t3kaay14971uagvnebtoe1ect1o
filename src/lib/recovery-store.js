@@ -1,3 +1,4 @@
+import { bindingCall } from "./read-telemetry.js";
 import crypto from 'node:crypto';
 import { validElectionId } from './election-scope.js';
 import { participation } from './participation.js';
@@ -77,6 +78,6 @@ export async function readVerifiedElectionRecovery(env, { electionId, voterId, b
 export async function putRecovery(env, electionId, voterId, record) {
   if (env.ENABLE_RECEIPT_R2_MIRROR !== "true" || !env.BACKUP_BUCKET || record?.schemaVersion !== 2 || record.electionId !== electionId) return false;
   const key = recoveryMirrorKey(electionId, voterId);
-  try { await env.BACKUP_BUCKET.put(key, JSON.stringify(record), { httpMetadata: { contentType: 'application/json' } }); return true; }
+  try { await bindingCall(env.BACKUP_BUCKET, 'r2', 'put', key, JSON.stringify(record), { httpMetadata: { contentType: 'application/json' } }); return true; }
   catch { return false; }
 }

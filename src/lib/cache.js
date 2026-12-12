@@ -1,3 +1,4 @@
+import { bindingCall, countResource } from "./read-telemetry.js";
 import { recordEstimatedReads } from "./read-telemetry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -118,7 +119,10 @@ export async function memo(key, ttlMs, fn, options = {}) {
   const hit = store.get(key);
 
   if (!bypass && hit) {
-    if (hit.exp > now) return hit.val;
+    if (hit.exp > now) {
+      countResource('cacheHits');
+      return hit.val;
+    }
     if (allowStaleOnEmergency && budget.mode === "emergency") return hit.val;
   }
 
@@ -131,6 +135,7 @@ export async function memo(key, ttlMs, fn, options = {}) {
   const token = Symbol(key);
   pending.set(key, token);
   const p = Promise.resolve().then(async () => {
+    countResource('cacheLoads');
     const val = await fn();
     if (pending.get(key) === token) {
       const storedAt = Date.now();
@@ -188,7 +193,7 @@ export async function rateLimit(env, key, maxHits, windowSeconds, { shared = fal
   const winMs = windowSeconds * 1000;
 
   if (shared && env.EBOTO_CACHE) {
-    const blocked = await env.EBOTO_CACHE.get(`rlb:${key}`).catch(() => null);
+    const blocked = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', `rlb:${key}`).catch(() => null);
     if (blocked && Number(blocked) > now) return { limited: true, count: maxHits };
   }
 
@@ -205,7 +210,7 @@ export async function rateLimit(env, key, maxHits, windowSeconds, { shared = fal
     if (shared && env.EBOTO_CACHE && !b.tripped) {
       b.tripped = true;
       const ttl = Math.max(60, Math.ceil((b.reset - now) / 1000));
-      await env.EBOTO_CACHE.put(`rlb:${key}`, String(b.reset), { expirationTtl: ttl }).catch(() => {});
+      await bindingCall(env.EBOTO_CACHE, 'kv', 'put', `rlb:${key}`, String(b.reset), { expirationTtl: ttl }).catch(() => {});
     }
     return { limited: true, count: b.count };
   }

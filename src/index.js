@@ -33,6 +33,18 @@ function telemetryRoute(method, path) {
   return telemetryRoutes.find(([m, pattern]) => m === method && pattern.split("/").length === path.split("/").length && pattern.split("/").every((part, i) => part.startsWith(":") || part === path.split("/")[i]))?.[1] || "_unmatched";
 }
 
+app.use("*", async (c, next) => {
+  const start = Date.now();
+  await withReadTelemetry(async (meter) => {
+    try { await runWithRouteContext(c.req.path, () => withOAuthContext(() => next())); }
+    finally {
+      const route = telemetryRoute(c.req.method, c.req.path);
+      logReadTelemetry(meter, c.req.method, route, c.res?.status || 500, start);
+    }
+  });
+  recordWorkerTelemetry(c.req.path, c.res?.status || 200, Date.now() - start);
+});
+
 app.use("*", secureHeaders());
 app.use("*", async (c, next) => {
   const envOrigins = String(c.env.ALLOWED_ORIGINS || "")
@@ -68,18 +80,6 @@ app.use("*", async (c, next) => {
       "x-submit-token"
     ]
   })(c, next);
-});
-
-app.use("*", async (c, next) => {
-  const start = Date.now();
-  await withReadTelemetry(async (meter) => {
-    try { await runWithRouteContext(c.req.path, () => withOAuthContext(() => next())); }
-    finally {
-      const route = telemetryRoute(c.req.method, c.req.path);
-      logReadTelemetry(meter, c.req.method, route, c.res?.status || 500, start);
-    }
-  });
-  recordWorkerTelemetry(c.req.path, c.res?.status || 200, Date.now() - start);
 });
 
 // Any admin mutation (or whitelist activation) drops this isolate's short-TTL caches so the admin sees
