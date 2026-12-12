@@ -1,3 +1,4 @@
+import { lookupAssistedDevice } from "../lib/assisted-lookup.js";
 import { memo } from "../lib/cache.js";
 import {
   buildSetWrite,
@@ -196,16 +197,16 @@ export async function getPendingWhitelistTokens(env) {
   return tokens;
 }
 
-export async function resolveAssistedDeviceForRequest(c) {
-  const fingerprints = getAssistedDeviceFingerprintCandidates(c);
-  for (const fp of fingerprints) {
-    const data = await firestoreGet(c.env, `activated_devices/${fp}`).catch(() => null);
-    if (!data) continue;
-    const expMs = toMillis(data.expiresAt || data.expiresAtMs);
-    if (isActiveAssistedDeviceData(data, expMs, c)) {
-      return { id: fp, data, expiresAtMs: expMs };
-    }
-  }
+export async function resolveAssistedDeviceForRequest(c, { parallelLookup = false } = {}) {
+  const direct = await lookupAssistedDevice(getAssistedDeviceFingerprintCandidates(c), {
+    read: fp => firestoreGet(c.env, `activated_devices/${fp}`),
+    active: data => {
+      const expMs = toMillis(data.expiresAt || data.expiresAtMs);
+      return isActiveAssistedDeviceData(data, expMs, c) ? expMs : null;
+    },
+    parallel: parallelLookup
+  });
+  if (direct) return direct;
 
   if (!isVotingPcDeviceRequest(c)) return null;
   const deviceIp = getClientIp(c);

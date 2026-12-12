@@ -210,7 +210,7 @@ export function registerVoterRoutes(app) {
       loadConfig: () => measure("election_config", () => getUnifiedConfig(c.env)),
       loadVoter: () => measure("voter_lookup", () => firestoreGet(c.env, `voters/${hashedLVN}`)),
       loadDevice: config => measure("device_tracking_read", () => rtdbGet(c.env, `deviceTrackingByElection/${config.electionId}/${deviceFingerprint}`)),
-      loadAssisted: () => measure("assisted_device", () => resolveAssistedDeviceForRequest(c))
+      loadAssisted: () => measure("assisted_device", () => resolveAssistedDeviceForRequest(c, { parallelLookup: c.env.AUTH_ASSISTED_PARALLEL === "true" }))
     });
 
     // deviceTracking/{fingerprint}/{hashedLVN}: lastLoginMs  (RTDB: no per-write quota, atomic per child)
