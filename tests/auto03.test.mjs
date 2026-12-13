@@ -1,0 +1,18 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {renderReports,csv} from '../scripts/cost-analysis/reporter.mjs';import {analyzeTelemetry} from '../scripts/cost-analysis/analyzer.mjs';import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';import {spawnSync} from 'node:child_process';
+const row={event:'firestore_read_meter',schemaVersion:2,eventId:'private-id',startedAt:'2026-12-13T00:00:00Z',method:'GET',route:'/settings',status:200,durationMs:10,estimatedReads:2};const a=analyzeTelemetry([row]);const r=renderReports(a);
+test('seven files',()=>assert.equal(Object.keys(r).length,7));
+test('JSON preserves analysis',()=>assert.deepEqual(JSON.parse(r['report.json']),a));
+test('conditional status preserved',()=>assert.match(r['report.html'],/Conditional evidence/));
+test('missing writes not zero',()=>assert.match(r['report.html'],/Recorded writes<\/span><b>Not measured/));
+test('counter coverage exported',()=>assert.match(r['resources.csv'],/"estimatedReads","2","1","1"/));
+test('endpoint data exported',()=>assert.match(r['endpoints.csv'],/GET \/settings/));
+test('timeline data exported',()=>assert.match(r['timeline.csv'],/"2","2"/));
+test('SVG chart exists',()=>assert.match(r['report.html'],/<polyline/));
+test('raw identifiers absent',()=>assert.ok(!Object.values(r).join('').includes('private-id')));
+test('invalid evidence withholds charts',()=>{const x=renderReports(analyzeTelemetry([]));assert.match(x['report.html'],/Invalid evidence/);assert.doesNotMatch(x['report.html'],/<polyline/);});
+test('HTML escaping',()=>{const x=structuredClone(a);x.notes=['<script>alert(1)</script>'];assert.doesNotMatch(renderReports(x)['report.html'],/<script>/);});
+test('CSV formula protection',()=>assert.equal(csv([['=1',' +2','@x','-x',-2]]),`"'=1","' +2","'@x","'-x","-2"\r\n`));
+test('CSV quoting',()=>assert.equal(csv([['a,b','a"b',null]]),'"a,b","a""b",""\r\n'));
+test('reject wrong shape',()=>assert.throws(()=>renderReports({}))); 
+test('empty timeline',()=>{const x=structuredClone(a);x.timeline=[];assert.match(renderReports(x)['report.html'],/No timed observations/);});
+test('CLI generates output and refuses overwrite',()=>{const d=mkdtempSync(join(tmpdir(),'auto03-'));try{const f=join(d,'input.json'),o=join(d,'out');writeFileSync(f,JSON.stringify([row]));const run=()=>spawnSync(process.execPath,['scripts/cost-analysis/auto03.mjs',f,o]);assert.equal(run().status,0);assert.equal(JSON.parse(readFileSync(join(o,'report.json'))).status,'conditional');assert.equal(run().status,1);}finally{rmSync(d,{recursive:true,force:true});}});
