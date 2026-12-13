@@ -1,0 +1,10 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {withLoginPreflight} from '../src/lib/auth-preflight.js';
+const tick=()=>new Promise(r=>setImmediate(r));
+test('parallel lock starts before gates finish and is joined',async()=>{let release, started=false, done=false;const p=withLoginPreflight({parallel:true,loadLock:()=>{started=true;return new Promise(r=>release=r)},proceed:async read=>{await tick();assert.equal(started,true);return await read()}}).then(v=>{done=true;return v});await tick();assert.equal(done,false);release(123);assert.equal(await p,123)});
+test('disabled flag preserves lazy lock lookup',async()=>{let calls=0;assert.equal(await withLoginPreflight({parallel:false,loadLock:()=>++calls,proceed:async()=>429}),429);assert.equal(calls,0)});
+test('early rejection remains authoritative and joins read',async()=>{let release;const p=withLoginPreflight({parallel:true,loadLock:()=>new Promise(r=>release=r),proceed:async()=>403});await tick();release(123);assert.equal(await p,403)});
+test('speculative failure cannot replace earlier rejection',async()=>{assert.equal(await withLoginPreflight({parallel:true,loadLock:()=>{throw Error('storage')},proceed:async()=>429}),429)});
+test('lock error propagates when gate reached',async()=>{await assert.rejects(withLoginPreflight({parallel:true,loadLock:()=>{throw Error('storage')},proceed:read=>read()}),/storage/)});
+test('lock read occurs once',async()=>{let calls=0;await withLoginPreflight({parallel:true,loadLock:()=>++calls,proceed:async read=>{assert.equal(await read(),1);assert.equal(await read(),1)}});assert.equal(calls,1)});

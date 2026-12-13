@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sessionRecord,persistLoginSession} from '../src/lib/auth-session.js';
+const input={electionId:'e',nowMs:1000,limitMs:5000};
+test('new session',()=>assert.deepEqual(sessionRecord(null,input),{electionId:'e',startedAt:1000,lastSeenAt:1000,sessionExpiresAtMs:6000}));
+test('relogin preserves deadline even when limit changes',()=>assert.equal(sessionRecord(sessionRecord(null,input),{...input,nowMs:2000,limitMs:9000}).sessionExpiresAtMs,6000));
+test('expired session denied at boundary',()=>assert.throws(()=>sessionRecord(sessionRecord(null,input),{...input,nowMs:6000}),/SESSION_EXPIRED/));
+test('malformed or foreign session denied',()=>{for(const x of [{}, {...sessionRecord(null,input),electionId:'other'},undefined])assert.throws(()=>sessionRecord(x,input),/SESSION_INVALID/)});
+test('queue cap never extends deadline',()=>{const a=sessionRecord(null,{...input,capMs:4000});assert.equal(sessionRecord(a,{...input,capMs:9000}).sessionExpiresAtMs,4000)});
+test('retry uses winning session deadline',()=>{const winner=sessionRecord(null,input);assert.equal(sessionRecord(winner,{...input,nowMs:1500}).sessionExpiresAtMs,6000)});
+test('tracking and transaction overlap; tracking failure remains best effort',async()=>{let release;const gate=new Promise(r=>release=r);const result=await persistLoginSession({input,transact:async fn=>{await gate;return fn(null)},track:()=>{release();throw Error('tracking')}});assert.equal(result.sessionExpiresAtMs,6000)});
+test('storage failure prevents session return',async()=>{await assert.rejects(persistLoginSession({input,transact:()=>{throw Error('offline')},track:()=>{}}),/offline/)});

@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {lookupAssistedDevice as lookup} from '../src/lib/assisted-lookup.js';
+const active = d => !d.revoked && d.exp > 100 ? d.exp : null;
+const good = {exp:200};
+test('parallel starts both reads, preserves primary priority', async()=>{let release; const gate=new Promise(r=>release=r); const seen=[]; const p=lookup(['p','l'],{parallel:true,active,read:async id=>{seen.push(id);if(id==='p')await gate;return good;}}); assert.deepEqual(seen,['p','l']);release();assert.equal((await p).id,'p');});
+test('legacy fallback after missing primary',async()=>assert.equal((await lookup(['p','l'],{parallel:true,active,read:async id=>id==='p'?null:good})).id,'l'));
+test('revoked and expired records denied',async()=>assert.equal(await lookup(['p','l'],{parallel:true,active,read:async id=>id==='p'?{exp:200,revoked:true}:{exp:99}}),null));
+test('read errors never grant privilege',async()=>assert.equal(await lookup(['p','l'],{parallel:true,active,read:async()=>{throw Error('unavailable')}}),null));
+test('duplicate fingerprint only read once',async()=>{let n=0;await lookup(['p','p'],{parallel:true,active,read:async()=>{n++;return good}});assert.equal(n,1)});
+test('default sequential primary hit avoids extra read',async()=>{let n=0;await lookup(['p','l'],{active,read:async()=>{n++;return good}});assert.equal(n,1)});
+test('parallel miss uses same number of reads as sequential miss',async()=>{for(const parallel of [false,true]){let n=0;assert.equal(await lookup(['p','l'],{parallel,active,read:async()=>{n++;return null}}),null);assert.equal(n,2)}});

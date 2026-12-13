@@ -123,13 +123,13 @@ export async function memo(key, ttlMs, fn, options = {}) {
       countResource('cacheHits');
       return hit.val;
     }
-    if (allowStaleOnEmergency && budget.mode === "emergency") return hit.val;
+    if (allowStaleOnEmergency && budget.mode === "emergency") { countResource("cacheStaleHits"); return hit.val; }
   }
 
   const inFlight = routeStorage.getStore()?.inFlight;
   const prior = inFlight?.get(key);
   // Invalidation and explicit replacement detach earlier loaders, even in this request.
-  if (!bypass && prior && pending.get(key) === prior.token) return prior.promise;
+  if (!bypass && prior && pending.get(key) === prior.token) { countResource("cacheJoinedLoads"); return prior.promise; }
 
   sweep(now);
   const token = Symbol(key);

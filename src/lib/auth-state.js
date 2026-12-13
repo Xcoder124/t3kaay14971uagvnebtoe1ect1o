@@ -1,3 +1,4 @@
+import { bindingCall } from "./read-telemetry.js";
 // Per-key durable state. No public Worker route exposes this object.
 export function transition(state, action, now, max = 0, windowMs = 0) {
   if (action === 'rate') {
@@ -32,7 +33,7 @@ export class AuthState {
 export async function authState(env,key,action,extra={}) {
   if (!env.AUTH_STATE) throw Error('Authentication state unavailable');
   const id=env.AUTH_STATE.idFromName(key);
-  const r=await env.AUTH_STATE.get(id).fetch('https://auth-state.internal/',{method:'POST',body:JSON.stringify({action,...extra})});
+  const r=await bindingCall(env.AUTH_STATE.get(id),'durableObject','fetch','https://auth-state.internal/',{method:'POST',body:JSON.stringify({action,...extra})});
   if(!r.ok) throw Error('Authentication state unavailable');
   return r.json();
 }

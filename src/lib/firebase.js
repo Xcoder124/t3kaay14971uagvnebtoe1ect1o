@@ -1,4 +1,4 @@
-import { bindingCall, countResource, rtdbFetch, trackedFetch } from "./read-telemetry.js";
+import { bindingCall, countResource, rtdbFetch, trackedFetch, readRtdbJson } from "./read-telemetry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { trackedRead } from "./read-telemetry.js";
 import { markQuotaExhausted, recordFirestoreRead } from "./cache.js";
@@ -493,6 +493,8 @@ export async function firestoreCommit(env, writes) {
   const results = [];
   for (let i = 0; i < writes.length; i += 400) {
     const chunk = writes.slice(i, i + 400);
+    countResource("firestoreCommitAttempts");
+    countResource("firestoreCommitMutationAttempts", chunk.length);
     const res = await trackedFetch(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -654,7 +656,7 @@ export async function rtdbGet(env, path) {
   const token = await getGoogleAccessToken(env);
   const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`);
   if (!res.ok) throw new Error(`RTDB get ${path} failed (${res.status})`);
-  return res.json();
+  return readRtdbJson(res);
 }
 
 export async function rtdbSet(env, path, data) {
@@ -665,7 +667,7 @@ export async function rtdbSet(env, path, data) {
     body: JSON.stringify(data)
   });
   if (!res.ok) throw new Error(`RTDB set ${path} failed (${res.status})`);
-  return res.json();
+  return readRtdbJson(res);
 }
 
 export async function rtdbUpdate(env, path, data) {
@@ -676,7 +678,7 @@ export async function rtdbUpdate(env, path, data) {
     body: JSON.stringify(data)
   });
   if (!res.ok) throw new Error(`RTDB update ${path} failed (${res.status})`);
-  return res.json();
+  return readRtdbJson(res);
 }
 
 export async function rtdbRemove(env, path) {
@@ -696,7 +698,7 @@ export async function rtdbTransaction(env, path, updater, maxRetries = 5) {
     if (!getRes.ok) throw new Error(`RTDB tx get ${path} failed (${getRes.status})`);
     const etag = getRes.headers.get("ETag");
     if (!etag) throw new Error(`RTDB transaction ETag missing on ${path}`);
-    const curVal = await getRes.json();
+    const curVal = await readRtdbJson(getRes);
     const nextVal = updater(curVal);
     if (Object.is(nextVal, curVal)) return curVal;
     const putRes = await rtdbFetch(url, {
@@ -704,7 +706,7 @@ export async function rtdbTransaction(env, path, updater, maxRetries = 5) {
       headers: { "Content-Type": "application/json", "If-Match": etag },
       body: JSON.stringify(nextVal)
     });
-    if (putRes.ok) return putRes.json();
+    if (putRes.ok) return readRtdbJson(putRes);
     if (putRes.status !== 412) throw new Error(`RTDB tx put ${path} failed (${putRes.status})`);
   }
   throw new Error(`RTDB transaction contention on ${path}`);
