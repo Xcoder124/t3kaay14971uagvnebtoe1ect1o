@@ -1,3 +1,4 @@
+import { annualMockRecords } from "../lib/annual-mock.js";
 import {runLegacyArchiveAction,LegacyArchiveError} from "../lib/legacy-test-archive.js";
 import { newElectionId, startElectionBaseline, BaselineError } from "../lib/election-baseline.js";
 import { publishLifecycleProjection } from "../lib/versioned-projection.js";
@@ -229,6 +230,7 @@ export function registerSettingsRoutes(app) {
       profile: { ...(current.profile || {}), ...(body.profile || {}) },
       branding: { ...(current.branding || {}), ...(body.branding || {}) },
       organizations: Array.isArray(body.organizations) ? body.organizations : (current.organizations || []),
+      mockRecords: annualMockRecords(current, body.setupWizard?.mock),
       setupWizard: body.setupWizard ? { ...(current.setupWizard?.electionId===scope.electionId?current.setupWizard:{}), ...body.setupWizard,electionId:scope.electionId } : (current.setupWizard || null),
       updatedAt: new Date().toISOString(),
       updatedBy: u?.email || u?.uid || "admin"

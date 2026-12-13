@@ -1,3 +1,4 @@
+import { annualMockRecords } from "./annual-mock.js";
 // Explicit, non-destructive rotation. No legacy evidence is automatically assigned or excluded.
 import crypto from 'node:crypto';
 import {validElectionId} from './election-scope.js';
@@ -61,7 +62,7 @@ export function buildBaselineCommit(env,snapshot,{electionId,confirmation,actor,
    create(env,`election_baseline_archives/${electionId}/snapshots/aggregate`,{present:aggregate!==null,data:clean(aggregate),sourceReadTime:snapshot.readTime}),
    create(env,`election_baseline_archives/${electionId}/snapshots/candidates`,{present:candidateSnapshot!==null,data:clean(candidateSnapshot),sourceReadTime:snapshot.readTime}),
    create(env,`election_baseline_archives/${electionId}/snapshots/institution`,{present:institutionProfile!==null,data:clean(institutionProfile),sourceReadTime:snapshot.readTime}),
-   institutionProfile===null ? verify(env,'settings/institutionProfile',null) : buildSetWrite(env,'settings/institutionProfile',{setupWizard:null},{currentDocument:version(institutionProfile)}),
+   institutionProfile===null ? verify(env,'settings/institutionProfile',null) : buildSetWrite(env,'settings/institutionProfile',{setupWizard:null,mockRecords:annualMockRecords(institutionProfile)},{currentDocument:version(institutionProfile)}),
    create(env,`election_controls/${nextId}`,{electionId:nextId,schemaVersion:1,revision:0,mode:'SETUP'}),
    buildSetWrite(env,'settings/electionStatus',nextScope,{merge:false,currentDocument:version(scope)}),
    buildSetWrite(env,'aggregates/dashboard',nextAggregate,{merge:false,currentDocument:precondition(aggregate)}),
