@@ -1,0 +1,56 @@
+name: E-Boto Cost Acquisition
+on:
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        type: choice
+        options: [CB-001, CB-002, CB-003, CB-004, CB-005, CB-006]
+        default: CB-001
+      start:
+        description: UTC ISO timestamp (start)
+        required: true
+        type: string
+      end:
+        description: UTC ISO timestamp (end)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  acquire:
+    if: github.event.repository.private && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/auto*.test.mjs
+      - name: Acquire and analyze
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_WORKER_NAME: ${{ vars.CF_WORKER_NAME }}
+          BENCHMARK: ${{ inputs.benchmark }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: node scripts/cost-analysis/auto06.mjs "$RUNNER_TEMP/acquired" "$BENCHMARK" "$START" "$END"
+      - name: Generate history
+        env:
+          BENCHMARK: ${{ inputs.benchmark }}
+        run: |
+          mkdir "$RUNNER_TEMP/history-store"
+          if [ -d benchmarks/history ]; then cp -R benchmarks/history/. "$RUNNER_TEMP/history-store/"; fi
+          node scripts/cost-analysis/auto05b.mjs "$RUNNER_TEMP/history-store" "$RUNNER_TEMP/acquired" "$GITHUB_SHA" "$RUNNER_TEMP/history-report" "$BENCHMARK" manual
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cost-acquisition-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/acquired/
+            ${{ runner.temp }}/history-store/
+            ${{ runner.temp }}/history-report/
+          retention-days: 7
+          if-no-files-found: error
