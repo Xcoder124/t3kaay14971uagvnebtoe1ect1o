@@ -1,0 +1,1 @@
+[{"event":"firestore_read_meter","schemaVersion":2,"eventId":"synthetic-1","startedAt":"2026-01-01T00:15:00Z","method":"CRON","route":"_scheduled","status":200,"durationMs":10,"estimatedReads":3}]

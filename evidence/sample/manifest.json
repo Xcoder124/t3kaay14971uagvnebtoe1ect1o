@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "benchmark": "CB-001",
+  "mode": "fixture",
+  "synthetic": true,
+  "inputSha256": "a1e634da5d44cfab9605bf0809e8a2fe20322965dfcb7b6db8e4144d2a2bacb0",
+  "inputBytes": 197,
+  "status": "conditional",
+  "benchmarkAccepted": false,
+  "requestedWindow": null,
+  "records": 1,
+  "uniqueMeters": 1
+}

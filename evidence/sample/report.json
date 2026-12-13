@@ -1,0 +1,146 @@
+{
+  "status": "conditional",
+  "evidence": {
+    "status": "conditional",
+    "records": 1,
+    "uniqueMeters": 1,
+    "duplicates": 0,
+    "ignored": 0,
+    "invalid": 0,
+    "invocations": 0,
+    "estimatedReads": 3,
+    "recordedWrites": 0,
+    "observedStart": "2026-01-01T00:15:00.000Z",
+    "observedEnd": "2026-01-01T00:15:00.000Z",
+    "requestedWindow": null,
+    "issues": [
+      {
+        "code": "COVERAGE_NOT_INDEPENDENTLY_VERIFIED",
+        "severity": "warning"
+      }
+    ]
+  },
+  "summary": {
+    "events": 1,
+    "httpOperations": 0,
+    "successfulHttpOperations": 0,
+    "httpErrors": 0,
+    "totals": {
+      "estimatedReads": 3
+    },
+    "reportedEvents": {
+      "estimatedReads": 1
+    },
+    "latencyMs": {
+      "count": 1,
+      "mean": 10,
+      "median": 10,
+      "variance": 0,
+      "stddev": 0,
+      "min": 10,
+      "max": 10,
+      "p90": 10,
+      "p95": 10,
+      "p99": 10,
+      "q1": 10,
+      "q3": 10
+    },
+    "successfulHttpReadsPerOperation": null
+  },
+  "endpoints": [
+    {
+      "endpoint": "CRON _scheduled",
+      "events": 1,
+      "httpOperations": 0,
+      "successfulHttpOperations": 0,
+      "httpErrors": 0,
+      "totals": {
+        "estimatedReads": 3
+      },
+      "reportedEvents": {
+        "estimatedReads": 1
+      },
+      "latencyMs": {
+        "count": 1,
+        "mean": 10,
+        "median": 10,
+        "variance": 0,
+        "stddev": 0,
+        "min": 10,
+        "max": 10,
+        "p90": 10,
+        "p95": 10,
+        "p99": 10,
+        "q1": 10,
+        "q3": 10
+      },
+      "successfulHttpReadsPerOperation": null,
+      "readDistribution": {
+        "count": 1,
+        "mean": 3,
+        "median": 3,
+        "variance": 0,
+        "stddev": 0,
+        "min": 3,
+        "max": 3,
+        "p90": 3,
+        "p95": 3,
+        "p99": 3,
+        "q1": 3,
+        "q3": 3
+      },
+      "anomalies": null
+    }
+  ],
+  "workloads": {
+    "scheduled": {
+      "events": 1,
+      "httpOperations": 0,
+      "successfulHttpOperations": 0,
+      "httpErrors": 0,
+      "totals": {
+        "estimatedReads": 3
+      },
+      "reportedEvents": {
+        "estimatedReads": 1
+      },
+      "latencyMs": {
+        "count": 1,
+        "mean": 10,
+        "median": 10,
+        "variance": 0,
+        "stddev": 0,
+        "min": 10,
+        "max": 10,
+        "p90": 10,
+        "p95": 10,
+        "p99": 10,
+        "q1": 10,
+        "q3": 10
+      },
+      "successfulHttpReadsPerOperation": null
+    }
+  },
+  "timeline": [
+    {
+      "start": "2026-01-01T00:15:00.000Z",
+      "events": 1,
+      "estimatedReads": 3,
+      "cumulativeEstimatedReads": 3
+    }
+  ],
+  "bucketMs": 60000,
+  "untimedEvents": 0,
+  "unknownRoutes": 0,
+  "unknownMethods": 0,
+  "observedSpanMs": 0,
+  "observedSpanReadsPerHour": null,
+  "notes": [
+    "Observed span rate is not a verified hourly baseline.",
+    "Missing counters are not measured zeros; reportedEvents indicates explicit counter presence.",
+    "Successful HTTP operations are not confirmed votes.",
+    "Latency is application meter duration, not Worker CPU or end-to-end latency.",
+    "Unknown routes are grouped to avoid leaking identifiers.",
+    "IQR flags are descriptive, not proof of faults."
+  ]
+}

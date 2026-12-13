@@ -1,0 +1,2 @@
+"Endpoint","Events","HTTP operations","HTTP successes","HTTP errors","Estimated reads","Recorded writes","Reads per successful HTTP operation","Samples","Mean","Median","Std dev","Variance","Min","Max","P90","P95","P99","Latency IQR flags","Read IQR flags"
+"CRON _scheduled","1","0","0","0","3","","","1","10","10","0","0","10","10","10","10","10","",""
