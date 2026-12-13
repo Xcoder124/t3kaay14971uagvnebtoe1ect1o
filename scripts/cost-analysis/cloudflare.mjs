@@ -470,9 +470,12 @@ export async function acquire({
             throw Error('Missing API result');
         }
 
-        if (result.status !== 'COMPLETED') {
-            throw Error('Unexpected API query status');
-        }
+        if (
+    result.status !== undefined &&
+    result.status !== 'COMPLETED'
+) {
+    throw Error('Unexpected API query status');
+}
 
         if (!Array.isArray(events)) {
             throw Error('Unexpected API events structure');
