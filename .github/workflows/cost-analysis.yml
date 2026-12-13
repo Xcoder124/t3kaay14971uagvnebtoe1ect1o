@@ -1,0 +1,62 @@
+name: E-Boto Cost Analysis
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Synthetic smoke test or sanitized repository input (private repo only)'
+        type: choice
+        options: [fixture, manual]
+        default: fixture
+      benchmark:
+        description: Benchmark ID
+        type: choice
+        options: [CB-001, CB-002, CB-003, CB-004, CB-005, CB-006]
+        default: CB-001
+      start:
+        description: 'Requested start UTC (manual only, ISO 8601 Z)'
+        type: string
+      end:
+        description: 'Requested end UTC (manual only, ISO 8601 Z)'
+        type: string
+      export_limit:
+        description: 'Known export record cap (optional)'
+        type: string
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Offline automation regression
+        run: node --test tests/auto0[1-4].test.mjs
+      - name: Analyze telemetry
+        env:
+          MODE: ${{ inputs.mode }}
+          BENCHMARK: ${{ inputs.benchmark }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          LIMIT: ${{ inputs.export_limit }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            fixture) INPUT=benchmarks/fixtures/auto04.json; START=''; END=''; LIMIT='' ;;
+            manual) test "$PRIVATE" = true; INPUT=benchmarks/input/telemetry.json ;;
+            *) exit 1 ;;
+          esac
+          node scripts/cost-analysis/auto04.mjs "$INPUT" "$RUNNER_TEMP/eboto-report" "$BENCHMARK" "$START" "$END" "$LIMIT" "$MODE"
+      - name: Publish reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cost-analysis-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/eboto-report/
+          if-no-files-found: ignore
+          retention-days: 7
