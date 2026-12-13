@@ -346,7 +346,7 @@ export async function acquire({
             limit,
 
             parameters: {
-                datasets: ['workers'],
+                datasets: ['cloudflare-workers'],
 
                 filters: [
                     {
