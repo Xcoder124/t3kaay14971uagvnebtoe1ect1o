@@ -8,5 +8,5 @@ test('repeated cursor',async()=>assert.rejects(acquire({...config,limit:1,fetche
 test('empty meters',async()=>assert.rejects(acquire({...config,fetcher:async()=>response([])}),/No structured/));
 test('wrong service',async()=>assert.rejects(acquire({...config,fetcher:async()=>response([{...event(),$metadata:{id:'a',service:'other'}}])}),/scope/));
 test('invalid counter',()=>assert.throws(()=>sanitize({...meter,estimatedReads:-1})));test('invalid window',async()=>assert.rejects(acquire({...config,start:end}),/configuration/));
-test('invalid response',async()=>assert.rejects(acquire({...config,fetcher:async()=>new Response('{}')}),/Unexpected/));
+test('invalid response',async()=>assert.rejects(acquire({...config,fetcher:async()=>new Response('{}')}),/^Cloudflare API reported failure$/));
 test('background parent pseudonym matches',()=>assert.equal(sanitize({...meter,parentEventId:meter.eventId}).parentEventId,sanitize(meter).eventId));
