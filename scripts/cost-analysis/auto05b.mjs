@@ -1,0 +1,3 @@
+import {archive,loadRun,history,trends,renderHistory} from './history.mjs';
+import {mkdirSync,writeFileSync} from 'node:fs';import {join} from 'node:path';
+try{const [dir,input,revision,out,benchmark,mode]=process.argv.slice(2);if(!dir||!input||!out||!/^CB-00[1-6]$/.test(benchmark)||!['fixture','manual'].includes(mode))throw Error();archive(dir,loadRun(input),revision);const t=trends(history(dir),benchmark,mode);mkdirSync(out);writeFileSync(join(out,'history.json'),JSON.stringify(t,null,2),{flag:'wx'});writeFileSync(join(out,'history.html'),renderHistory(t),{flag:'wx'});console.log('AUTO-05B: exploratory history generated');}catch{console.error('AUTO-05B: invalid archive or input/output failure');process.exitCode=1;}

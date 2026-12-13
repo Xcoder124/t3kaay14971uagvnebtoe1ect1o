@@ -1,0 +1,592 @@
+TAP version 13
+# Subtest: JSON array
+ok 1 - JSON array
+  ---
+  duration_ms: 2.523994
+  type: 'test'
+  ...
+# Subtest: JSONL
+ok 2 - JSONL
+  ---
+  duration_ms: 0.370956
+  type: 'test'
+  ...
+# Subtest: single object and BOM
+ok 3 - single object and BOM
+  ---
+  duration_ms: 0.32699
+  type: 'test'
+  ...
+# Subtest: malformed input rejected
+ok 4 - malformed input rejected
+  ---
+  duration_ms: 0.301582
+  type: 'test'
+  ...
+# Subtest: primitive rejected
+ok 5 - primitive rejected
+  ---
+  duration_ms: 0.30658
+  type: 'test'
+  ...
+# Subtest: empty input rejected
+ok 6 - empty input rejected
+  ---
+  duration_ms: 0.165609
+  type: 'test'
+  ...
+# Subtest: wrapped meter and invocation not double counted
+ok 7 - wrapped meter and invocation not double counted
+  ---
+  duration_ms: 1.05347
+  type: 'test'
+  ...
+# Subtest: duplicate ignored
+ok 8 - duplicate ignored
+  ---
+  duration_ms: 0.198037
+  type: 'test'
+  ...
+# Subtest: conflicting duplicate invalid
+ok 9 - conflicting duplicate invalid
+  ---
+  duration_ms: 0.489965
+  type: 'test'
+  ...
+# Subtest: unknown schema invalid
+ok 10 - unknown schema invalid
+  ---
+  duration_ms: 0.762583
+  type: 'test'
+  ...
+# Subtest: negative counter invalid
+ok 11 - negative counter invalid
+  ---
+  duration_ms: 0.406339
+  type: 'test'
+  ...
+# Subtest: background counted separately
+ok 12 - background counted separately
+  ---
+  duration_ms: 0.303966
+  type: 'test'
+  ...
+# Subtest: orphan flagged
+ok 13 - orphan flagged
+  ---
+  duration_ms: 0.263284
+  type: 'test'
+  ...
+# Subtest: legacy warning
+ok 14 - legacy warning
+  ---
+  duration_ms: 0.251217
+  type: 'test'
+  ...
+# Subtest: limit warning
+ok 15 - limit warning
+  ---
+  duration_ms: 0.238728
+  type: 'test'
+  ...
+# Subtest: missing invocation meter
+ok 16 - missing invocation meter
+  ---
+  duration_ms: 0.164877
+  type: 'test'
+  ...
+# Subtest: no evidence invalid
+ok 17 - no evidence invalid
+  ---
+  duration_ms: 1.366248
+  type: 'test'
+  ...
+# Subtest: invalid window rejected
+ok 18 - invalid window rejected
+  ---
+  duration_ms: 0.147791
+  type: 'test'
+  ...
+# Subtest: coverage not assumed
+ok 19 - coverage not assumed
+  ---
+  duration_ms: 0.074772
+  type: 'test'
+  ...
+# Subtest: output excludes raw headers and route
+ok 20 - output excludes raw headers and route
+  ---
+  duration_ms: 0.148132
+  type: 'test'
+  ...
+# Subtest: empty statistics
+ok 21 - empty statistics
+  ---
+  duration_ms: 1.402122
+  type: 'test'
+  ...
+# Subtest: singleton
+ok 22 - singleton
+  ---
+  duration_ms: 0.351227
+  type: 'test'
+  ...
+# Subtest: population variance
+ok 23 - population variance
+  ---
+  duration_ms: 0.251567
+  type: 'test'
+  ...
+# Subtest: linear percentile
+ok 24 - linear percentile
+  ---
+  duration_ms: 0.152769
+  type: 'test'
+  ...
+# Subtest: reject invalid sample
+ok 25 - reject invalid sample
+  ---
+  duration_ms: 0.319058
+  type: 'test'
+  ...
+# Subtest: deduplicate
+ok 26 - deduplicate
+  ---
+  duration_ms: 1.959498
+  type: 'test'
+  ...
+# Subtest: conflict blocks analysis
+ok 27 - conflict blocks analysis
+  ---
+  duration_ms: 0.616735
+  type: 'test'
+  ...
+# Subtest: nested counters
+ok 28 - nested counters
+  ---
+  duration_ms: 0.49343
+  type: 'test'
+  ...
+# Subtest: missing counter coverage
+ok 29 - missing counter coverage
+  ---
+  duration_ms: 1.58747
+  type: 'test'
+  ...
+# Subtest: bad nested counter
+ok 30 - bad nested counter
+  ---
+  duration_ms: 0.635623
+  type: 'test'
+  ...
+# Subtest: background separate
+ok 31 - background separate
+  ---
+  duration_ms: 9.517759
+  type: 'test'
+  ...
+# Subtest: cron separate
+ok 32 - cron separate
+  ---
+  duration_ms: 0.269254
+  type: 'test'
+  ...
+# Subtest: preflight separate
+ok 33 - preflight separate
+  ---
+  duration_ms: 0.30004
+  type: 'test'
+  ...
+# Subtest: admin classification
+ok 34 - admin classification
+  ---
+  duration_ms: 0.232959
+  type: 'test'
+  ...
+# Subtest: failed operation excluded from success ratio
+ok 35 - failed operation excluded from success ratio
+  ---
+  duration_ms: 0.234802
+  type: 'test'
+  ...
+# Subtest: timeline sorted cumulative
+ok 36 - timeline sorted cumulative
+  ---
+  duration_ms: 0.245609
+  type: 'test'
+  ...
+# Subtest: zero span null rate
+ok 37 - zero span null rate
+  ---
+  duration_ms: 0.152528
+  type: 'test'
+  ...
+# Subtest: privacy unknown route
+ok 38 - privacy unknown route
+  ---
+  duration_ms: 0.212468
+  type: 'test'
+  ...
+# Subtest: small sample no anomaly inference
+ok 39 - small sample no anomaly inference
+  ---
+  duration_ms: 0.105408
+  type: 'test'
+  ...
+# Subtest: IQR flags expensive event
+ok 40 - IQR flags expensive event
+  ---
+  duration_ms: 0.240791
+  type: 'test'
+  ...
+# Subtest: rank endpoint reads
+ok 41 - rank endpoint reads
+  ---
+  duration_ms: 0.139229
+  type: 'test'
+  ...
+# Subtest: conditional evidence retained
+ok 42 - conditional evidence retained
+  ---
+  duration_ms: 0.111798
+  type: 'test'
+  ...
+# Subtest: seven files
+ok 43 - seven files
+  ---
+  duration_ms: 1.219949
+  type: 'test'
+  ...
+# Subtest: JSON preserves analysis
+ok 44 - JSON preserves analysis
+  ---
+  duration_ms: 1.098007
+  type: 'test'
+  ...
+# Subtest: conditional status preserved
+ok 45 - conditional status preserved
+  ---
+  duration_ms: 0.496625
+  type: 'test'
+  ...
+# Subtest: missing writes not zero
+ok 46 - missing writes not zero
+  ---
+  duration_ms: 12.164978
+  type: 'test'
+  ...
+# Subtest: counter coverage exported
+ok 47 - counter coverage exported
+  ---
+  duration_ms: 0.103806
+  type: 'test'
+  ...
+# Subtest: endpoint data exported
+ok 48 - endpoint data exported
+  ---
+  duration_ms: 0.102434
+  type: 'test'
+  ...
+# Subtest: timeline data exported
+ok 49 - timeline data exported
+  ---
+  duration_ms: 0.257206
+  type: 'test'
+  ...
+# Subtest: SVG chart exists
+ok 50 - SVG chart exists
+  ---
+  duration_ms: 0.118458
+  type: 'test'
+  ...
+# Subtest: raw identifiers absent
+ok 51 - raw identifiers absent
+  ---
+  duration_ms: 0.517997
+  type: 'test'
+  ...
+# Subtest: invalid evidence withholds charts
+ok 52 - invalid evidence withholds charts
+  ---
+  duration_ms: 1.026719
+  type: 'test'
+  ...
+# Subtest: HTML escaping
+ok 53 - HTML escaping
+  ---
+  duration_ms: 1.928862
+  type: 'test'
+  ...
+# Subtest: CSV formula protection
+ok 54 - CSV formula protection
+  ---
+  duration_ms: 0.08666
+  type: 'test'
+  ...
+# Subtest: CSV quoting
+ok 55 - CSV quoting
+  ---
+  duration_ms: 0.065518
+  type: 'test'
+  ...
+# Subtest: reject wrong shape
+ok 56 - reject wrong shape
+  ---
+  duration_ms: 0.259338
+  type: 'test'
+  ...
+# Subtest: empty timeline
+ok 57 - empty timeline
+  ---
+  duration_ms: 3.419536
+  type: 'test'
+  ...
+# Subtest: CLI generates output and refuses overwrite
+ok 58 - CLI generates output and refuses overwrite
+  ---
+  duration_ms: 185.961056
+  type: 'test'
+  ...
+# Subtest: fixture produces eight files and never certifies
+ok 59 - fixture produces eight files and never certifies
+  ---
+  duration_ms: 103.864643
+  type: 'test'
+  ...
+# Subtest: manual window and cap recorded
+ok 60 - manual window and cap recorded
+  ---
+  duration_ms: 75.25049
+  type: 'test'
+  ...
+# Subtest: manual requires window
+ok 61 - manual requires window
+  ---
+  duration_ms: 36.683736
+  type: 'test'
+  ...
+# Subtest: reject unknown benchmark
+ok 62 - reject unknown benchmark
+  ---
+  duration_ms: 35.980671
+  type: 'test'
+  ...
+# Subtest: reject malformed cap
+ok 63 - reject malformed cap
+  ---
+  duration_ms: 56.984231
+  type: 'test'
+  ...
+# Subtest: reject malformed window
+ok 64 - reject malformed window
+  ---
+  duration_ms: 53.059706
+  type: 'test'
+  ...
+# Subtest: reject missing file
+ok 65 - reject missing file
+  ---
+  duration_ms: 43.538728
+  type: 'test'
+  ...
+# Subtest: reject oversized file
+ok 66 - reject oversized file
+  ---
+  duration_ms: 43.038097
+  type: 'test'
+  ...
+# Subtest: invalid evidence produces diagnostic artifact and fails
+ok 67 - invalid evidence produces diagnostic artifact and fails
+  ---
+  duration_ms: 56.506745
+  type: 'test'
+  ...
+# Subtest: malformed input does not leak raw content
+ok 68 - malformed input does not leak raw content
+  ---
+  duration_ms: 42.776675
+  type: 'test'
+  ...
+# Subtest: no raw event id in artifacts
+ok 69 - no raw event id in artifacts
+  ---
+  duration_ms: 70.616734
+  type: 'test'
+  ...
+# Subtest: refuse overwrite
+ok 70 - refuse overwrite
+  ---
+  duration_ms: 119.057158
+  type: 'test'
+  ...
+# Subtest: improvement
+ok 71 - improvement
+  ---
+  duration_ms: 3.591254
+  type: 'test'
+  ...
+# Subtest: regression
+ok 72 - regression
+  ---
+  duration_ms: 0.226961
+  type: 'test'
+  ...
+# Subtest: threshold boundary
+ok 73 - threshold boundary
+  ---
+  duration_ms: 0.271067
+  type: 'test'
+  ...
+# Subtest: zero baseline
+ok 74 - zero baseline
+  ---
+  duration_ms: 0.352118
+  type: 'test'
+  ...
+# Subtest: missing counters
+ok 75 - missing counters
+  ---
+  duration_ms: 0.348592
+  type: 'test'
+  ...
+# Subtest: partial counter coverage
+ok 76 - partial counter coverage
+  ---
+  duration_ms: 0.443284
+  type: 'test'
+  ...
+# Subtest: benchmark
+ok 77 - benchmark
+  ---
+  duration_ms: 0.277907
+  type: 'test'
+  ...
+# Subtest: window
+ok 78 - window
+  ---
+  duration_ms: 0.183274
+  type: 'test'
+  ...
+# Subtest: workload
+ok 79 - workload
+  ---
+  duration_ms: 0.553099
+  type: 'test'
+  ...
+# Subtest: mode
+ok 80 - mode
+  ---
+  duration_ms: 0.523234
+  type: 'test'
+  ...
+# Subtest: same input
+ok 81 - same input
+  ---
+  duration_ms: 0.236605
+  type: 'test'
+  ...
+# Subtest: invalid artifact
+ok 82 - invalid artifact
+  ---
+  duration_ms: 0.32044
+  type: 'test'
+  ...
+# Subtest: invalid policy
+ok 83 - invalid policy
+  ---
+  duration_ms: 0.311166
+  type: 'test'
+  ...
+# Subtest: low sample latency
+ok 84 - low sample latency
+  ---
+  duration_ms: 0.235693
+  type: 'test'
+  ...
+# Subtest: never certifies
+ok 85 - never certifies
+  ---
+  duration_ms: 0.157566
+  type: 'test'
+  ...
+# Subtest: archive round trip and deduplication
+ok 86 - archive round trip and deduplication
+  ---
+  duration_ms: 11.769235
+  type: 'test'
+  ...
+# Subtest: revision versions retained
+ok 87 - revision versions retained
+  ---
+  duration_ms: 10.648425
+  type: 'test'
+  ...
+# Subtest: tampering rejected
+ok 88 - tampering rejected
+  ---
+  duration_ms: 1.362392
+  type: 'test'
+  ...
+# Subtest: unsafe endpoint rejected
+ok 89 - unsafe endpoint rejected
+  ---
+  duration_ms: 0.272188
+  type: 'test'
+  ...
+# Subtest: extra fields stripped
+ok 90 - extra fields stripped
+  ---
+  duration_ms: 0.619789
+  type: 'test'
+  ...
+# Subtest: invalid revision rejected
+ok 91 - invalid revision rejected
+  ---
+  duration_ms: 0.137326
+  type: 'test'
+  ...
+# Subtest: endpoint improvement
+ok 92 - endpoint improvement
+  ---
+  duration_ms: 0.383645
+  type: 'test'
+  ...
+# Subtest: endpoint missing counter
+ok 93 - endpoint missing counter
+  ---
+  duration_ms: 0.158348
+  type: 'test'
+  ...
+# Subtest: endpoint missing
+ok 94 - endpoint missing
+  ---
+  duration_ms: 0.356354
+  type: 'test'
+  ...
+# Subtest: ordered trends and no certification
+ok 95 - ordered trends and no certification
+  ---
+  duration_ms: 2.575541
+  type: 'test'
+  ...
+# Subtest: mode filtering
+ok 96 - mode filtering
+  ---
+  duration_ms: 1.716648
+  type: 'test'
+  ...
+# Subtest: same input not comparable
+ok 97 - same input not comparable
+  ---
+  duration_ms: 0.189404
+  type: 'test'
+  ...
+1..97
+# tests 97
+# suites 0
+# pass 97
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 951.135505

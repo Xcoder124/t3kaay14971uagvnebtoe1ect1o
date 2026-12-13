@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "benchmark": "CB-001",
+  "mode": "fixture",
+  "benchmarkAccepted": false,
+  "points": [
+    {
+      "id": "3b39ffc5ae8e349f57e73c5442c7b97322a2157db282bb627690884bde20d289",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "start": null,
+      "reads": 3
+    }
+  ],
+  "comparisons": []
+}

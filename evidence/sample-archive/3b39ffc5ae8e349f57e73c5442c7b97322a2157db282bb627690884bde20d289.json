@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "manifest": {
+    "schemaVersion": 1,
+    "benchmark": "CB-001",
+    "mode": "fixture",
+    "synthetic": true,
+    "status": "conditional",
+    "uniqueMeters": 1,
+    "inputSha256": "a1e634da5d44cfab9605bf0809e8a2fe20322965dfcb7b6db8e4144d2a2bacb0",
+    "requestedWindow": null,
+    "benchmarkAccepted": false
+  },
+  "report": {
+    "status": "conditional",
+    "summary": {
+      "events": 1,
+      "successfulHttpOperations": 0,
+      "httpErrors": 0,
+      "successfulHttpReadsPerOperation": null,
+      "totals": {
+        "estimatedReads": 3,
+        "firestoreWrites": null,
+        "externalFetchAttempts": null,
+        "rtdbRequests": null,
+        "kv.get": null,
+        "kv.put": null
+      },
+      "reportedEvents": {
+        "estimatedReads": 1,
+        "firestoreWrites": null,
+        "externalFetchAttempts": null,
+        "rtdbRequests": null,
+        "kv.get": null,
+        "kv.put": null
+      },
+      "latencyMs": {
+        "count": 1,
+        "mean": 10,
+        "p95": 10,
+        "p99": 10
+      }
+    },
+    "endpoints": [
+      {
+        "endpoint": "CRON _scheduled",
+        "events": 1,
+        "successfulHttpOperations": 0,
+        "httpErrors": 0,
+        "successfulHttpReadsPerOperation": null,
+        "totals": {
+          "estimatedReads": 3,
+          "firestoreWrites": null,
+          "externalFetchAttempts": null,
+          "rtdbRequests": null,
+          "kv.get": null,
+          "kv.put": null
+        },
+        "reportedEvents": {
+          "estimatedReads": 1,
+          "firestoreWrites": null,
+          "externalFetchAttempts": null,
+          "rtdbRequests": null,
+          "kv.get": null,
+          "kv.put": null
+        },
+        "latencyMs": {
+          "count": 1,
+          "mean": 10,
+          "p95": 10,
+          "p99": 10
+        }
+      }
+    ]
+  }
+}
