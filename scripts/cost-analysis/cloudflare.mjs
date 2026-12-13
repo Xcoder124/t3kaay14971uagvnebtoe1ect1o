@@ -91,12 +91,15 @@ export function sanitize(s) {
         schemaVersion: 2,
         eventId: hash(s.eventId),
         startedAt: new Date(s.startedAt).toISOString(),
+
         method: methods.has(s.method)
             ? s.method
             : 'UNKNOWN',
+
         route: routes.has(s.route)
             ? s.route
             : '[unclassified]',
+
         status: s.status,
         durationMs: number(s.durationMs),
         estimatedReads: number(s.estimatedReads)
@@ -191,6 +194,7 @@ function logResponseStructure(j, result, events, limit) {
 
     console.log(
         'AUTO-06 API structure:',
+
         JSON.stringify({
             responseType: valueType(j),
 
@@ -249,6 +253,16 @@ function logResponseStructure(j, result, events, limit) {
                 ? events.length
                 : null,
 
+            // CORRECTION C:
+            // Report the API-provided event count.
+            // Diagnostic only; not used for pagination
+            // or independent coverage verification.
+
+            totalMatchingEvents:
+                Number.isSafeInteger(result?.events?.count)
+                    ? result.events.count
+                    : null,
+
             directEventCount: Array.isArray(result?.events)
                 ? result.events.length
                 : null,
@@ -265,6 +279,7 @@ function logResponseStructure(j, result, events, limit) {
                 : [],
 
             requestedLimit: limit
+
         }, null, 2)
     );
 }
@@ -284,7 +299,7 @@ export async function acquire({
     now = Date.now(),
     fetcher = fetch
 }) {
-    console.log('AUTO-06 acquisition diagnostic v2');
+    console.log('AUTO-06 acquisition diagnostic v3');
 
     const from = Date.parse(start);
     const to = Date.parse(end);
@@ -313,6 +328,7 @@ export async function acquire({
 
     console.log(
         'AUTO-06 configuration validated:',
+
         JSON.stringify({
             durationMinutes: (to - from) / 60000,
             limit,
@@ -346,6 +362,10 @@ export async function acquire({
             limit,
 
             parameters: {
+
+                // CORRECTION A:
+                // Updated dataset identifier.
+
                 datasets: ['cloudflare-workers'],
 
                 filters: [
@@ -386,6 +406,7 @@ export async function acquire({
                     signal: AbortSignal.timeout(20000)
                 }
             );
+
         } catch {
             throw Error('Cloudflare transport failed');
         }
@@ -430,6 +451,7 @@ export async function acquire({
 
                 chunks.push(value);
             }
+
         } finally {
             reader.releaseLock();
         }
@@ -440,6 +462,7 @@ export async function acquire({
             j = JSON.parse(
                 Buffer.concat(chunks).toString()
             );
+
         } catch {
             throw Error('Invalid API JSON');
         }
@@ -470,12 +493,17 @@ export async function acquire({
             throw Error('Missing API result');
         }
 
+        // CORRECTION B:
+        // The observed live API response does not
+        // necessarily contain a status property.
+        // Reject unexpected statuses only when present.
+
         if (
-    result.status !== undefined &&
-    result.status !== 'COMPLETED'
-) {
-    throw Error('Unexpected API query status');
-}
+            result.status !== undefined &&
+            result.status !== 'COMPLETED'
+        ) {
+            throw Error('Unexpected API query status');
+        }
 
         if (!Array.isArray(events)) {
             throw Error('Unexpected API events structure');
@@ -560,6 +588,7 @@ export async function acquire({
 
     console.log(
         'AUTO-06 acquisition completed:',
+
         JSON.stringify({
             pages,
             scanned,
