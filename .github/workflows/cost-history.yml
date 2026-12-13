@@ -1,0 +1,51 @@
+name: E-Boto Cost History
+on:
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        type: choice
+        options: [CB-001, CB-002, CB-003, CB-004, CB-005, CB-006]
+        default: CB-001
+      mode:
+        type: choice
+        options: [fixture, manual]
+        default: fixture
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/auto*.test.mjs
+      - name: Generate historical report
+        env:
+          BENCHMARK: ${{ inputs.benchmark }}
+          MODE: ${{ inputs.mode }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = manual ]; then test "$PRIVATE" = true; fi
+          mkdir -p "$RUNNER_TEMP/history-store"
+          if [ -d benchmarks/history ]; then cp -R benchmarks/history/. "$RUNNER_TEMP/history-store/"; fi
+          if [ "$MODE" = fixture ]; then
+            node scripts/cost-analysis/auto04.mjs benchmarks/fixtures/auto04.json "$RUNNER_TEMP/current" "$BENCHMARK" '' '' '' fixture
+          else
+            mkdir "$RUNNER_TEMP/current"
+            cp benchmarks/current/{manifest,report}.json "$RUNNER_TEMP/current/"
+          fi
+          node scripts/cost-analysis/auto05b.mjs "$RUNNER_TEMP/history-store" "$RUNNER_TEMP/current" "$GITHUB_SHA" "$RUNNER_TEMP/history-report" "$BENCHMARK" "$MODE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cost-history-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/history-store/
+            ${{ runner.temp }}/history-report/
+          retention-days: 7
+          if-no-files-found: error
