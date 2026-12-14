@@ -46,17 +46,30 @@ export async function revokeJti(env, jti) {
 export async function requireAuth(c, next) {
   const bearer = (c.req.header("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   const token = bearer || getCookie(c, "__session") || "";
-  if (!token || token === "undefined" || token === "null") return c.json({ error: "Authentication required." }, 401);
+  const fail = (error, code, status = 401) => c.json({ error, code }, status);
+  if (!token || token === "undefined" || token === "null") return fail("Session credential missing.", "SESSION_COOKIE_MISSING");
+  if (!c.env.JWT_SECRET) return fail("Authentication service unavailable.", "AUTH_SERVICE_UNAVAILABLE", 503);
+  let decoded;
   try {
-    const decoded = await verifyJwtHS256(token, c.env.JWT_SECRET);
-    if (!decoded.jti || (await isJtiRevoked(c.env, decoded.jti, { strict: decoded.role !== "voter" }))) {
-      return c.json({ error: "Session revoked." }, 401);
+    decoded = await verifyJwtHS256(token, c.env.JWT_SECRET);
+  } catch (err) {
+    if (err?.message === "Token expired") return fail("Session expired.", "SESSION_EXPIRED");
+    if (err?.message === "Malformed token" || err?.message === "Invalid token signature" || err instanceof SyntaxError || err?.name === "InvalidCharacterError") {
+      return fail("Invalid session credential.", "SESSION_INVALID");
     }
-    c.set("user", decoded);
-    await next();
-  } catch {
-    return c.json({ error: "Invalid or expired session." }, 401);
+    return fail("Authentication service unavailable.", "AUTH_SERVICE_UNAVAILABLE", 503);
   }
+  if (!decoded?.jti) return fail("Invalid session credential.", "SESSION_INVALID");
+  try {
+    if (await isJtiRevoked(c.env, decoded.jti, { strict: decoded.role !== "voter" })) {
+      return fail("Session revoked.", "SESSION_REVOKED");
+    }
+  } catch (err) {
+    if (err?.code === "QUOTA_EXCEEDED") return fail("Database quota reached during session verification.", "QUOTA_EXCEEDED", 503);
+    return fail("Session revocation check unavailable.", "AUTH_VERIFICATION_UNAVAILABLE", 503);
+  }
+  c.set("user", decoded);
+  await next();
 }
 
 export function requireRole(role) {
@@ -64,7 +77,7 @@ export function requireRole(role) {
     const user = c.get("user");
     const userRole = String(user?.role || "").toLowerCase();
     if (user?.roleExpiresAt && Date.now() > Number(user.roleExpiresAt)) {
-      return c.json({ error: "Administrator access has expired." }, 403);
+      return c.json({ error: "Administrator access has expired.", code: "ADMIN_ACCESS_EXPIRED" }, 403);
     }
     const ok =
       userRole === role ||
@@ -72,7 +85,7 @@ export function requireRole(role) {
       (role === "portal_staff" && PORTAL_ROLES.includes(userRole));
     if (!user || !ok) {
       await logSecurityEvent(c, "UNAUTHORIZED_ACCESS", { requiredRole: role, userRole, userEmail: user?.email });
-      return c.json({ error: "Forbidden: Insufficient privileges" }, 403);
+      return c.json({ error: "Forbidden: Insufficient privileges", code: "AUTH_INSUFFICIENT_ROLE" }, 403);
     }
     await next();
   };
@@ -122,7 +135,7 @@ export async function verifyCSRF(c, next) {
   const user = c.get("user");
   const csrf = c.req.header("x-csrf-token") || "";
   if (!csrf || !user?.csrfToken || !timingSafeEqualString(csrf, user.csrfToken)) {
-    return c.json({ error: "Invalid CSRF token" }, 403);
+    return c.json({ error: "Invalid CSRF token", code: "AUTH_CSRF_REJECTED" }, 403);
   }
   await next();
 }

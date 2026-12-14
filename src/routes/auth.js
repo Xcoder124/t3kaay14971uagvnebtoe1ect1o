@@ -51,22 +51,25 @@ export function registerAuthRoutes(app) {
 
   app.post("/admin/login", async (c) => {
     const rl = await checkRateLimitKV(c.env, `admlogin:${getClientIp(c)}`, 7, 60, { shared: true });
-    if (rl.limited) return c.json({ error: "Too many login attempts. Please try again later." }, 429);
+    if (rl.limited) return c.json({ error: "Too many login attempts. Please try again later.", code: "AUTH_RATE_LIMIT" }, 429);
 
     const { idToken, captchaToken } = await c.req.json().catch(() => ({}));
-    if (!c.req.header("user-agent")) return c.text("", 403);
-    if (!captchaToken) return c.json({ error: "Complete security verification first" }, 400);
-    if (!(await verifyCaptcha(c.env, captchaToken))) return c.json({ error: "Security verification failed" }, 403);
-    if (!idToken) return c.json({ error: "Authentication token required." }, 400);
+    if (!c.req.header("user-agent")) return c.json({ error: "Browser identification missing.", code: "AUTH_BROWSER_MISSING" }, 403);
+    if (!captchaToken) return c.json({ error: "Complete security verification first", code: "AUTH_CAPTCHA_REQUIRED" }, 400);
+    if (!(await verifyCaptcha(c.env, captchaToken))) return c.json({ error: "Security verification failed", code: "AUTH_CAPTCHA_FAILED" }, 403);
+    if (!idToken) return c.json({ error: "Authentication token required.", code: "AUTH_ID_TOKEN_MISSING" }, 400);
 
     let decoded;
     try {
       decoded = await verifyFirebaseIdToken(c.env, idToken);
     } catch (err) {
       await logSecurityEvent(c, "ADMIN_LOGIN_FAILED", { reason: err.message });
-      return c.json({ error: "Invalid credentials." }, 401);
+      if (/^(Account disabled|USER_DISABLED)$/i.test(err.message)) return c.json({ error: "Account disabled.", code: "AUTH_ACCOUNT_DISABLED" }, 403);
+      if (/^(Token has been revoked)$/i.test(err.message)) return c.json({ error: "Firebase credential revoked.", code: "AUTH_ID_TOKEN_REVOKED" }, 401);
+      if (/^(TOKEN_EXPIRED|INVALID_ID_TOKEN|INVALID_CREDENTIAL|Invalid Firebase ID token|USER_NOT_FOUND)$/i.test(err.message)) return c.json({ error: "Firebase credential rejected.", code: "AUTH_ID_TOKEN_INVALID" }, 401);
+      return c.json({ error: "Firebase authentication service could not verify the credential.", code: "AUTH_PROVIDER_UNAVAILABLE" }, 503);
     }
-    if (decoded.disabled) return c.json({ error: "Account disabled." }, 403);
+    if (decoded.disabled) return c.json({ error: "Account disabled.", code: "AUTH_ACCOUNT_DISABLED" }, 403);
 
     const email = (decoded.email || "").trim().toLowerCase();
     let role = decoded.role || (decoded.admin === true ? "admin" : null);
@@ -80,7 +83,7 @@ export function registerAuthRoutes(app) {
     }
     if (!role || !PORTAL_ROLES.includes(String(role).toLowerCase())) {
       await logSecurityEvent(c, "UNAUTHORIZED_ADMIN_LOGIN", { uid: decoded.uid, email, role: role || "none" });
-      return c.json({ error: "Forbidden: Account does not have an administrative role assigned in Firebase." }, 403);
+      return c.json({ error: "Forbidden: Account does not have an administrative role assigned in Firebase.", code: "AUTH_INSUFFICIENT_ROLE" }, 403);
     }
 
     const jti = crypto.randomBytes(16).toString("hex");
