@@ -1,0 +1,35 @@
+name: COST-01 offline evidence checks
+on:
+  push:
+    branches: [development/cost-01-benchmark-runner]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: tools/cost-01
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sha256sum --quiet -c SHA256SUMS
+      - run: sh check.sh
+      - run: node run.mjs run "$RUNNER_TEMP/cost-run"
+      - run: node run.mjs verify "$RUNNER_TEMP/cost-run"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cost-offline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cost-run/
+          retention-days: 30
+          if-no-files-found: error

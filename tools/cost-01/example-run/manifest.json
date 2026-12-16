@@ -1,0 +1,15 @@
+{
+  "runId": "7b282b88-9a05-49c9-bc65-e1aa78507279",
+  "status": "complete",
+  "files": {
+    "batch-sizing.json": "6aad05dd5f325ea306f0fdbbddc0a45eadc606e14b933339b6a96ff247f86f56",
+    "closure.json": "f5e200b48d56bb37429d3d547935e4f8714a57c4eaa54e029a5e1f4f34f45ba2",
+    "exceptions.json": "8989683ea21232e5570fa75c4736163b7eed6db3925abf7163be29100d2e1458",
+    "history.json": "aa3dc6742e60e3e9b8d5a665fff0bb7d98d8f1e669c167e8a544ecc11640e714",
+    "journal.jsonl": "1ff80ea0b5d3250e6f0723adb8e73d1f4d3f2b254616269f085bc22d8b3349f4",
+    "outcomes.json": "c414c608249d430be65e768351b4c4259ea15d3e68342a0750b685a8bed02075",
+    "plan.json": "79c32d8963ac26f1861f775c5c0bd450b9ca133cb794bc009af340fda8d06cba",
+    "providers.json": "dca7965138d96fdb9a4b59d0629b5162f80c8e4d73ba664f9600092d4311d655",
+    "summary.json": "0103c40600121d1fa6bd87d31621fbe34416f7807617fd509fb8fe1daf525e95"
+  }
+}

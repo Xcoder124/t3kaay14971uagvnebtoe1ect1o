@@ -1,0 +1,1038 @@
+{
+  "runs": [
+    {
+      "benchmark": "CB-001",
+      "artifact": "16659419235",
+      "window": {
+        "start": "2026-12-13T04:29:00Z",
+        "end": "2026-12-13T05:29:00Z"
+      },
+      "analysisRevision": "74cb44d0faba1e80c6bc116889c7cd40277cad5b",
+      "workerVersions": [
+        "82297a2eea8436ce778d89096fe86968f7c7c076e067fe75e0cba702379ef15b",
+        "7dceab2a3edd946fc13ec5e5085792186e95f055d29545543fadaaa1957f16cd",
+        "f260e7e7e1aa4b10c9ac841093db4b68b00d4e381d2a3ce7965e131ed9803837",
+        "7565e11bfe7175faee6335a1609a8db7c80213cce4b8e31677b916f9c36cc79a"
+      ],
+      "eventDigest": "127213d5470bd14765b1b32efaf3f84c61429def5bb2171f17c300b2aeda1b5b",
+      "primary": 4,
+      "linkedVoteTasks": 0,
+      "invocationDelta": 0,
+      "internal": {
+        "reads": 12,
+        "writes": null
+      },
+      "breakdown": [
+        {
+          "route": "CRON _scheduled",
+          "n": 4,
+          "reads": 12,
+          "writes": null,
+          "mean": 3,
+          "min": 3,
+          "max": 3,
+          "sampleSD": 0
+        }
+      ],
+      "completedJourneys": null,
+      "backgroundAdjustment": null,
+      "qualified": false
+    },
+    {
+      "benchmark": "CB-002",
+      "artifact": "16661640148",
+      "window": {
+        "start": "2026-12-13T06:28:00Z",
+        "end": "2026-12-13T06:45:00Z"
+      },
+      "analysisRevision": "74cb44d0faba1e80c6bc116889c7cd40277cad5b",
+      "workerVersions": [
+        "984fe75b8e2de7bae2785d022a30aaeb4b1a8ea3e69df72808191de61341294b"
+      ],
+      "eventDigest": "64f35a79a0f22573a2b89008419ddc554790e07f6728dd1982b2d2ffa3c3e46e",
+      "primary": 126,
+      "linkedVoteTasks": 0,
+      "invocationDelta": 0,
+      "internal": {
+        "reads": 257,
+        "writes": 2
+      },
+      "breakdown": [
+        {
+          "route": "CRON _scheduled",
+          "n": 1,
+          "reads": 3,
+          "writes": null,
+          "mean": 3,
+          "min": 3,
+          "max": 3,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /admin/alerts",
+          "n": 32,
+          "reads": 45,
+          "writes": null,
+          "mean": 1.40625,
+          "min": 1,
+          "max": 2,
+          "sampleSD": 0.49899091723584604
+        },
+        {
+          "route": "GET /admin/election/state",
+          "n": 7,
+          "reads": 21,
+          "writes": null,
+          "mean": 3,
+          "min": 3,
+          "max": 3,
+          "sampleSD": 0
+        },
+        {
+          "route": "GET /admin/manual-verifications",
+          "n": 9,
+          "reads": 18,
+          "writes": null,
+          "mean": 2,
+          "min": 2,
+          "max": 2,
+          "sampleSD": 0
+        },
+        {
+          "route": "GET /admin/status",
+          "n": 2,
+          "reads": 12,
+          "writes": null,
+          "mean": 6,
+          "min": 6,
+          "max": 6,
+          "sampleSD": 0
+        },
+        {
+          "route": "GET /admin/voters",
+          "n": 1,
+          "reads": 14,
+          "writes": 1,
+          "mean": 14,
+          "min": 14,
+          "max": 14,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /api/admin/diagnostics",
+          "n": 7,
+          "reads": 15,
+          "writes": null,
+          "mean": 2.142857142857143,
+          "min": 1,
+          "max": 3,
+          "sampleSD": 0.8997354108424372
+        },
+        {
+          "route": "GET /api/admin/firebase-usage",
+          "n": 6,
+          "reads": 36,
+          "writes": null,
+          "mean": 6,
+          "min": 6,
+          "max": 6,
+          "sampleSD": 0
+        },
+        {
+          "route": "GET /api/admin/system-health/readings",
+          "n": 7,
+          "reads": 17,
+          "writes": null,
+          "mean": 2.4285714285714284,
+          "min": 2,
+          "max": 3,
+          "sampleSD": 0.5345224838248487
+        },
+        {
+          "route": "GET /candidates",
+          "n": 8,
+          "reads": 23,
+          "writes": null,
+          "mean": 2.875,
+          "min": 2,
+          "max": 3,
+          "sampleSD": 0.3535533905932738
+        },
+        {
+          "route": "GET /dashboard",
+          "n": 10,
+          "reads": 28,
+          "writes": null,
+          "mean": 2.8,
+          "min": 2,
+          "max": 3,
+          "sampleSD": 0.42163702135578385
+        },
+        {
+          "route": "GET /settings",
+          "n": 10,
+          "reads": 18,
+          "writes": null,
+          "mean": 1.8,
+          "min": 1,
+          "max": 2,
+          "sampleSD": 0.42163702135578396
+        },
+        {
+          "route": "GET [unclassified]",
+          "n": 1,
+          "reads": 7,
+          "writes": null,
+          "mean": 7,
+          "min": 7,
+          "max": 7,
+          "sampleSD": null
+        },
+        {
+          "route": "OPTIONS /admin/login",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "OPTIONS /admin/manual-verifications",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "OPTIONS /admin/status",
+          "n": 2,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "OPTIONS /admin/voters",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "OPTIONS /api/admin/diagnostics",
+          "n": 6,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "OPTIONS /api/admin/firebase-usage",
+          "n": 6,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "OPTIONS /api/admin/system-health/readings",
+          "n": 6,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "OPTIONS [unclassified]",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "POST /admin/login",
+          "n": 1,
+          "reads": 0,
+          "writes": 1,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        }
+      ],
+      "completedJourneys": null,
+      "backgroundAdjustment": null,
+      "qualified": false
+    },
+    {
+      "benchmark": "CB-003",
+      "artifact": "16662340417",
+      "window": {
+        "start": "2026-12-13T07:06:00Z",
+        "end": "2026-12-13T07:09:00Z"
+      },
+      "analysisRevision": "74cb44d0faba1e80c6bc116889c7cd40277cad5b",
+      "workerVersions": [
+        "984fe75b8e2de7bae2785d022a30aaeb4b1a8ea3e69df72808191de61341294b"
+      ],
+      "eventDigest": "f9e7b15b87b58b23a3dd2690ef28dd6d64e2d2a0f8bc2ddc7183bb724e0e51b2",
+      "primary": 52,
+      "linkedVoteTasks": 0,
+      "invocationDelta": 1,
+      "internal": {
+        "reads": 1841,
+        "writes": 278
+      },
+      "breakdown": [
+        {
+          "route": "GET /admin/alerts",
+          "n": 10,
+          "reads": 16,
+          "writes": null,
+          "mean": 1.6,
+          "min": 1,
+          "max": 2,
+          "sampleSD": 0.5163977794943223
+        },
+        {
+          "route": "GET /admin/election/state",
+          "n": 1,
+          "reads": 3,
+          "writes": null,
+          "mean": 3,
+          "min": 3,
+          "max": 3,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /admin/manual-verifications",
+          "n": 1,
+          "reads": 2,
+          "writes": null,
+          "mean": 2,
+          "min": 2,
+          "max": 2,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /admin/status",
+          "n": 1,
+          "reads": 5,
+          "writes": null,
+          "mean": 5,
+          "min": 5,
+          "max": 5,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /admin/voters",
+          "n": 9,
+          "reads": 1260,
+          "writes": 5,
+          "mean": 140,
+          "min": 55,
+          "max": 308,
+          "sampleSD": 98.11982470428696
+        },
+        {
+          "route": "GET /api/admin/firebase-usage",
+          "n": 1,
+          "reads": 6,
+          "writes": null,
+          "mean": 6,
+          "min": 6,
+          "max": 6,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /candidates",
+          "n": 1,
+          "reads": 3,
+          "writes": null,
+          "mean": 3,
+          "min": 3,
+          "max": 3,
+          "sampleSD": null
+        },
+        {
+          "route": "GET /dashboard",
+          "n": 2,
+          "reads": 6,
+          "writes": null,
+          "mean": 3,
+          "min": 3,
+          "max": 3,
+          "sampleSD": 0
+        },
+        {
+          "route": "GET /settings",
+          "n": 3,
+          "reads": 5,
+          "writes": null,
+          "mean": 1.6666666666666667,
+          "min": 1,
+          "max": 2,
+          "sampleSD": 0.5773502691896257
+        },
+        {
+          "route": "OPTIONS /admin/status",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "OPTIONS /admin/voters",
+          "n": 9,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "OPTIONS /admin/voters/add",
+          "n": 5,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "OPTIONS /api/admin/firebase-usage",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "OPTIONS [unclassified]",
+          "n": 1,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": null
+        },
+        {
+          "route": "POST /admin/voters/add",
+          "n": 5,
+          "reads": 531,
+          "writes": 269,
+          "mean": 106.2,
+          "min": 7,
+          "max": 206,
+          "sampleSD": 78.74134873114633
+        },
+        {
+          "route": "POST [unclassified]",
+          "n": 1,
+          "reads": 4,
+          "writes": 4,
+          "mean": 4,
+          "min": 4,
+          "max": 4,
+          "sampleSD": null
+        }
+      ],
+      "completedJourneys": null,
+      "backgroundAdjustment": null,
+      "qualified": false
+    },
+    {
+      "benchmark": "CB-004",
+      "artifact": "16663818154",
+      "window": {
+        "start": "2026-12-13T07:54:00Z",
+        "end": "2026-12-13T08:00:00Z"
+      },
+      "analysisRevision": "a95ebd622439652754c02cda2a8c746fde5fd047",
+      "workerVersions": [
+        "7bf9a2c1bbb94a87f4144e6f1fbf9c4b05748f980f58c24eada43463d12913b1"
+      ],
+      "eventDigest": "6b860e1b46dfaf81839deb6ab9b7ec46f871376d65e3faf46ff2261de6dfbffd",
+      "primary": 153,
+      "linkedVoteTasks": 50,
+      "invocationDelta": 1,
+      "internal": {
+        "reads": 607,
+        "writes": 250
+      },
+      "breakdown": [
+        {
+          "route": "BACKGROUND /vote",
+          "n": 50,
+          "reads": 0,
+          "writes": null,
+          "mean": 0,
+          "min": 0,
+          "max": 0,
+          "sampleSD": 0
+        },
+        {
+          "route": "GET /candidates",
+          "n": 52,
+          "reads": 155,
+          "writes": null,
+          "mean": 2.980769230769231,
+          "min": 2,
+          "max": 3,
+          "sampleSD": 0.1386750490563073
+        },
+        {
+          "route": "GET /settings",
+          "n": 1,
+          "reads": 2,
+          "writes": null,
+          "mean": 2,
+          "min": 2,
+          "max": 2,
+          "sampleSD": null
+        },
+        {
+          "route": "POST /verify",
+          "n": 50,
+          "reads": 200,
+          "writes": null,
+          "mean": 4,
+          "min": 4,
+          "max": 4,
+          "sampleSD": 0
+        },
+        {
+          "route": "POST /vote",
+          "n": 50,
+          "reads": 250,
+          "writes": 250,
+          "mean": 5,
+          "min": 5,
+          "max": 5,
+          "sampleSD": 0
+        }
+      ],
+      "completedJourneys": null,
+      "backgroundAdjustment": null,
+      "qualified": false
+    }
+  ],
+  "background": {
+    "versions": [
+      "8910f0cf63981298894608ff9645a6cf653d27993fd29b002f7ba8f0cd673d4a"
+    ],
+    "digest": "1630e9601b16058de595e37b0dd386c4604dacd95134a017272c2efd110fd18c",
+    "slots": [
+      {
+        "utc": "2026-12-15T00:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T00:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T00:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T00:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T01:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T01:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T01:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T01:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T02:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T02:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T02:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T02:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T03:00:00.000Z",
+        "internal": 5,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T03:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T03:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T03:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T04:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T04:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T04:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T04:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T05:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T05:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T05:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T05:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T06:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T06:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T06:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T06:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T07:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T07:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T07:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T07:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T08:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T08:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T08:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T08:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T09:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T09:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T09:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T09:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T10:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T10:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T10:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T10:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T11:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T11:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T11:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T11:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T12:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T12:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T12:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T12:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T13:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T13:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T13:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T13:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T14:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T14:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T14:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T14:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T15:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T15:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T15:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T15:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T16:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T16:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T16:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T16:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T17:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T17:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T17:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T17:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T18:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T18:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T18:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T18:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T19:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T19:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T19:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T19:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T20:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T20:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T20:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T20:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T21:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T21:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T21:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T21:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T22:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T22:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T22:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T22:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T23:00:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T23:15:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T23:30:00.000Z",
+        "internal": 3,
+        "provider": 2
+      },
+      {
+        "utc": "2026-12-15T23:45:00.000Z",
+        "internal": 3,
+        "provider": 2
+      }
+    ],
+    "delta": 98,
+    "coverageComplete": false,
+    "qualified": false
+  }
+}

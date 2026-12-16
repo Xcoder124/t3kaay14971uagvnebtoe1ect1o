@@ -1,0 +1,39 @@
+{
+  "synthetic": true,
+  "initialRoster": 0,
+  "qualified": false,
+  "rows": [
+    {
+      "batches": 10,
+      "batchSize": 25,
+      "registered": 250,
+      "documentsEnumerated": 1125,
+      "listCalls": 10,
+      "estimatedListReadsOnly": 1126
+    },
+    {
+      "batches": 5,
+      "batchSize": 50,
+      "registered": 250,
+      "documentsEnumerated": 500,
+      "listCalls": 5,
+      "estimatedListReadsOnly": 501
+    },
+    {
+      "batches": 2,
+      "batchSize": 125,
+      "registered": 250,
+      "documentsEnumerated": 125,
+      "listCalls": 2,
+      "estimatedListReadsOnly": 126
+    },
+    {
+      "batches": 1,
+      "batchSize": 250,
+      "registered": 250,
+      "documentsEnumerated": 0,
+      "listCalls": 1,
+      "estimatedListReadsOnly": 1
+    }
+  ]
+}

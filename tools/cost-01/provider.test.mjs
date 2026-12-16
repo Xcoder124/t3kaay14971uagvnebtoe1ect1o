@@ -1,0 +1,17 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {acquire,merge} from './provider.mjs';
+const c={start:'2026-01-01T00:00:00.000Z',end:'2026-01-01T01:00:00.000Z'};
+test('missing is not zero',async()=>assert.equal((await acquire(c)).rows['workers.invocations'].value,null));
+test('cloudflare success',async()=>{const e=await acquire({...c,cloudflare:{token:'fake',accountId:'a',worker:'w'}},async()=>Response.json({data:{viewer:{accounts:[{workersInvocationsAdaptive:[{sum:{requests:42}}]}]}}}));assert.equal(e.rows['workers.invocations'].value,42);});
+test('provider error independent',async()=>{const e=await acquire({...c,cloudflare:{token:'fake',accountId:'a',worker:'w'},google:{token:'fake',projectId:'p'}},async u=>String(u).includes('cloudflare')?new Response('',{status:403}):Response.json({timeSeries:[{metricKind:'DELTA',points:[{interval:{startTime:c.start,endTime:c.end},value:{int64Value:'7'}}]}]}));assert.equal(e.rows['workers.invocations'].reason,'HTTP 403');assert.equal(e.rows['firestore.reads'].value,7);});
+test('pagination not silently summed',async()=>{const e=await acquire({...c,google:{token:'fake',projectId:'p'}},async()=>Response.json({nextPageToken:'x'}));assert.equal(e.rows['firestore.reads'].value,null);});
+test('export scope and window required',async()=>assert.rejects(acquire({...c,exports:{'kv.reads':{value:1}}})));
+test('merge does not fabricate internal evidence',async()=>{const e=await acquire({...c,exports:{'kv.reads':{...c,value:5,scope:'namespace:x',source:'dashboard export',aggregation:'sum'}}});const m=merge({benchmarks:[{id:'CB-001'}]},e,'CB-001');assert.equal(m.benchmarks[0].metrics['kv.reads'],undefined);});
+import {parseSeries,projections} from './provider.mjs';import {readFileSync} from 'node:fs';
+const fixture=JSON.parse(readFileSync(new URL('./fixture.json',import.meta.url)));
+test('real captured read response replay',()=>{const r=parseSeries([fixture.raw['firestore.reads']],fixture.start,fixture.end);assert.equal(r.value,8);assert.equal(r.activity.recurringIntervalMs,900000);assert.equal(r.coverageComplete,false);});
+test('real empty write and delete responses',()=>{for(const m of ['firestore.writes','firestore.deletes'])assert.equal(parseSeries([fixture.raw[m]],fixture.start,fixture.end).status,'no-data');});
+test('explicit zero is not no data',()=>assert.equal(parseSeries([{timeSeries:[{metricKind:'DELTA',points:[{interval:{startTime:c.start,endTime:c.end},value:{int64Value:'0'}}]}]}],c.start,c.end).status,'measured-zero'));
+test('duplicate intervals rejected',()=>{const p=fixture.raw['firestore.reads'];assert.throws(()=>parseSeries([p,p],fixture.start,fixture.end));});
+test('incomplete coverage not merged',()=>{const m=merge({benchmarks:[{id:'CB-001'}]},{...c,rows:{'firestore.reads':{value:2,coverageComplete:false}}},'CB-001');assert.equal(m.benchmarks[0].metrics['firestore.reads'],undefined);});
+test('RTDB adapters attempted independently',async()=>{const e=await acquire({...c,google:{token:'fake',projectId:'p'}},async()=>Response.json({unit:'By'}));assert.equal(e.rows['rtdb.downloadBytes'].status,'no-data');assert.equal(e.rows['rtdb.storageBytes'].status,'no-data');assert.equal(e.rows['kv.reads'].status,'unsupported');});
+test('historical projection is conditional',()=>assert.equal(projections(fixture).find(x=>x.metric==='firestore.reads').per30Days,5760));

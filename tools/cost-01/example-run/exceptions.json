@@ -1,0 +1,302 @@
+[
+  {
+    "scenario": "EX-01",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-01",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-01",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-01",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-01",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-02",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-02",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-02",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-02",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-02",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-03",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-03",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-03",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-03",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-03",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-04",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-04",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-04",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-04",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-04",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-05",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-05",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-05",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-05",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-05",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-06",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-06",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-06",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-06",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-06",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-07",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-07",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-07",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-07",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-07",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-08",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-08",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-08",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-08",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-08",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-09",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-09",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-09",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-09",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-09",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-10",
+    "repetition": 1,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-10",
+    "repetition": 2,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-10",
+    "repetition": 3,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-10",
+    "repetition": 4,
+    "mode": "synthetic-contract",
+    "passed": true
+  },
+  {
+    "scenario": "EX-10",
+    "repetition": 5,
+    "mode": "synthetic-contract",
+    "passed": true
+  }
+]

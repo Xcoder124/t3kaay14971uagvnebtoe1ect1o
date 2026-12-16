@@ -1,0 +1,9 @@
+{
+ "plans":{"firebase":"Spark","workers":"Free","kv":"Free","r2Enabled":true},
+ "locations":{"firestore":"Singapore","rtdb":"asia-southeast1"},
+ "priorUsage":{},
+ "r2StandardMonth":null,
+ "otherMonthlyUSD":null,
+ "phpPerUSD":null,
+ "fxSource":null
+}

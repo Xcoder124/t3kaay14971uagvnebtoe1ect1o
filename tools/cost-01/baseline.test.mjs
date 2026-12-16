@@ -1,0 +1,11 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {baseline,compare} from './baseline.mjs';
+const input={benchmarks:[{id:'CB-001',workload:{hours:1},metrics:{'firestore.reads':{internal:12,internalScope:'test'}}}]};
+const get=b=>b.rows.find(r=>r.id==='CB-001'&&r.metric==='firestore.reads');
+test('preserves estimates and missing',()=>{const b=baseline(input);assert.equal(get(b).quality,'provisional');assert.equal(b.rows.filter(r=>r.value===null).length,77);assert.equal(b.qualified,false)});
+test('normalizes only known denominator',()=>{assert.equal(get(baseline(input)).units.hours,12);assert.equal(get(baseline(input)).units.voters,null)});
+test('linear projection and explicit rate',()=>{const b=baseline(input,{scenarios:[{multipliers:{'CB-001':24}}],rates:{'firestore.reads':{price:1,per:100,currency:'USD'}}});assert.equal(b.projections[0].totals[0].total,288);assert.equal(b.projections[0].totals[0].cost,2.88);assert.equal(b.projections[0].totals[1].total,null)});
+test('missing workload blocks total',()=>assert.equal(baseline(input,{scenarios:[{multipliers:{'CB-001':1,'CB-002':1}}]}).projections[0].totals[0].total,null));
+test('reject invalid denominator',()=>assert.throws(()=>baseline({benchmarks:[{id:'CB-001',workload:{hours:0}}]})));
+test('reject invalid multiplier',()=>assert.throws(()=>baseline(input,{scenarios:[{multipliers:{'CB-001':-1}}]})));
+test('comparison requires matching scope and workload',()=>{const a=baseline(input);const next=structuredClone(input);next.benchmarks[0].metrics['firestore.reads'].internal=6;assert.equal(compare(a,baseline(next))[0].reductionPercent,50);delete next.benchmarks[0].workload;assert.equal(compare(a,baseline(next))[0].delta,null)});
+test('storage is not linearly scaled',()=>{const a={benchmarks:[{id:'CB-001',metrics:{'r2.storageBytes':{internal:10}}}]};assert.equal(baseline(a,{scenarios:[{multipliers:{'CB-001':2}}]}).projections[0].totals.at(-1).total,null)});

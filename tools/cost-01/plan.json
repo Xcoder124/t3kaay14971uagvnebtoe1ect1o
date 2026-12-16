@@ -1,0 +1,5 @@
+{
+  "workloads":{"idleHours":0,"adminSessions":0,"importSessions":0,"voteSubmissions":1000},
+  "tariffs":{},"currency":null,"fixed":null,"allocation":1,
+  "period":"Illustration, 1000 submissions at CB-004 mix","limit":null
+}

@@ -1,0 +1,81 @@
+{
+  "qualified": false,
+  "period": "Illustration, 1000 submissions at CB-004 mix",
+  "currency": null,
+  "workloads": {
+    "idleHours": 0,
+    "adminSessions": 0,
+    "importSessions": 0,
+    "voteSubmissions": 1000
+  },
+  "resources": {
+    "firestore.reads": {
+      "knownUsage": "12140",
+      "usage": "12140",
+      "missing": [],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    },
+    "firestore.writes": {
+      "knownUsage": "5000",
+      "usage": "5000",
+      "missing": [],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    },
+    "kv.reads": {
+      "knownUsage": "4060",
+      "usage": "4060",
+      "missing": [],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    },
+    "kv.writes": {
+      "knownUsage": "0",
+      "usage": null,
+      "missing": [
+        "CB-004"
+      ],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    },
+    "rtdb.requests": {
+      "knownUsage": "14000",
+      "usage": "14000",
+      "missing": [],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    },
+    "workers.invocations": {
+      "knownUsage": "3040",
+      "usage": "3040",
+      "missing": [],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    },
+    "workers.cpuMs": {
+      "knownUsage": "72083.58",
+      "usage": "72083.58",
+      "missing": [],
+      "variableCost": null,
+      "nextSubmissionCost": null
+    }
+  },
+  "priced": [],
+  "variableSubtotal": null,
+  "allocatedFixed": null,
+  "selectedSubtotal": null,
+  "budgetStatus": "undetermined",
+  "electionTotal": null,
+  "monthlyTotal": null,
+  "optimizationInputs": [],
+  "exclusions": [
+    "CB-005",
+    "CB-006",
+    "storage",
+    "egress",
+    "deletes",
+    "R2",
+    "unverified scope, tariffs and coverage"
+  ]
+}

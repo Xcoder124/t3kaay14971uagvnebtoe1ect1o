@@ -1,0 +1,11 @@
+{
+  "synthetic": true,
+  "checks": {
+    "CL-01": true,
+    "CL-02": true,
+    "CL-03": true,
+    "CL-04": true,
+    "CL-05": true,
+    "CL-06": true
+  }
+}

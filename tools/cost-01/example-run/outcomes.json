@@ -1,0 +1,26 @@
+{
+  "source": "Read-only Firestore checks on 2026-12-16, default database. Aggregate observations only.",
+  "CB-003": {
+    "auditRowsInWindow": 0,
+    "survivingAddedInWindow": 0,
+    "backupReferencesThroughDec14UTC": 0,
+    "verifiedRegistrations": null,
+    "successfulAddRequests": 5,
+    "qualified": false,
+    "timestampField": "addedAt (ISO string)"
+  },
+  "CB-004": {
+    "archiveClosedAtMs": 1797407888341,
+    "archiveElectionMatched": true,
+    "archiveBallotCount": 50,
+    "archiveCertified": false,
+    "archivedRegistered": 51,
+    "archivedVoted": 50,
+    "matchingVoterDocuments": 50,
+    "matchingBallotDocuments": 50,
+    "createdInWindow": 50,
+    "firstCreationMs": 1797148524313,
+    "lastCreationMs": 1797148746451,
+    "qualified": false
+  }
+}

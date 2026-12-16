@@ -1,0 +1,56 @@
+{
+  "runId": "7b282b88-9a05-49c9-bc65-e1aa78507279",
+  "status": "complete",
+  "qualified": false,
+  "liveRequests": 0,
+  "registered": 250,
+  "mode": "historical replay and local contracts",
+  "started": "2026-12-16T19:40:01.636Z",
+  "historical": [
+    {
+      "id": "CB-001",
+      "internal": {
+        "reads": 12,
+        "writes": null
+      },
+      "invocationDelta": 0
+    },
+    {
+      "id": "CB-002",
+      "internal": {
+        "reads": 257,
+        "writes": 2
+      },
+      "invocationDelta": 0
+    },
+    {
+      "id": "CB-003",
+      "internal": {
+        "reads": 1841,
+        "writes": 278
+      },
+      "invocationDelta": 1
+    },
+    {
+      "id": "CB-004",
+      "internal": {
+        "reads": 607,
+        "writes": 250
+      },
+      "invocationDelta": 1
+    }
+  ],
+  "archivedBallots": 50,
+  "historicalRegistrations": null,
+  "listSizes": [
+    0,
+    50,
+    100,
+    150,
+    200
+  ],
+  "documentsEnumerated": 500,
+  "exceptionChecks": 50,
+  "closureChecks": 6,
+  "finished": "2026-12-16T19:40:01.791Z"
+}

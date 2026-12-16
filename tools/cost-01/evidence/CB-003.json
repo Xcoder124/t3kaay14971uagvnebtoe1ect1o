@@ -1,0 +1,127 @@
+{
+  "artifact": "16662340417",
+  "start": "2026-12-13T07:06:00.000Z",
+  "end": "2026-12-13T07:09:00.000Z",
+  "scopeHash": "a21ddc111a2af042a04e6bf51b687e2a0a491ca780446ffadfbe51e48eccc763",
+  "rows": {
+    "firestore.reads": {
+      "status": "provider-reported",
+      "value": 1705,
+      "coverageComplete": true,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        },
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        },
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        }
+      ]
+    },
+    "firestore.writes": {
+      "status": "provider-reported",
+      "value": 263,
+      "coverageComplete": true,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        },
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        },
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        }
+      ],
+      "operations": {
+        "CREATE": 234,
+        "UPDATE": 15,
+        "UPDATE_NOOP": 14
+      }
+    },
+    "firestore.deletes": {
+      "status": "measured-zero",
+      "value": 0,
+      "coverageComplete": true,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 3,
+          "coveredMs": 180000,
+          "latestEnd": "2026-12-13T07:09:00.000Z"
+        }
+      ]
+    },
+    "rtdb.downloadBytes": {
+      "status": "provider-reported",
+      "value": 7137,
+      "coverageComplete": false,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 1,
+          "coveredMs": 59999,
+          "latestEnd": "2026-12-13T07:07:32.000Z"
+        }
+      ]
+    },
+    "rtdb.storageBytes": {
+      "status": "no-data",
+      "value": null
+    },
+    "workers.invocations": {
+      "value": 51,
+      "status": "provider-reported",
+      "coverageComplete": null,
+      "aggregation": "sum",
+      "samplingPossible": true
+    },
+    "workers.cpuMs": {
+      "value": 480.526,
+      "status": "provider-reported",
+      "coverageComplete": null,
+      "aggregation": "sum",
+      "samplingPossible": true
+    },
+    "kv.reads": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "kv.writes": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "kv.deletes": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.classA": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.classB": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.storageBytes": {
+      "value": null,
+      "status": "not-configured"
+    }
+  }
+}

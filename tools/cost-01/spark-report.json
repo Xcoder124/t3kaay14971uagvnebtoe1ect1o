@@ -1,0 +1,135 @@
+{
+  "qualified": false,
+  "workloads": {
+    "idleHours": 0,
+    "adminSessions": 0,
+    "importSessions": 0,
+    "voteSubmissions": 1000
+  },
+  "quotas": {
+    "firestore.reads": {
+      "limit": 50000,
+      "period": "day",
+      "internalOrAdaptive": "12140",
+      "providerProjection": "12140",
+      "missingProvider": [],
+      "incompleteCoverage": [],
+      "screenPercent": "24.28",
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    },
+    "firestore.writes": {
+      "limit": 20000,
+      "period": "day",
+      "internalOrAdaptive": "5000",
+      "providerProjection": "8000",
+      "missingProvider": [],
+      "incompleteCoverage": [],
+      "screenPercent": "40",
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    },
+    "firestore.deletes": {
+      "limit": 20000,
+      "period": "day",
+      "internalOrAdaptive": null,
+      "providerProjection": "0",
+      "missingProvider": [],
+      "incompleteCoverage": [],
+      "screenPercent": "0",
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    },
+    "workers.invocations": {
+      "limit": 100000,
+      "period": "day",
+      "internalOrAdaptive": "3040",
+      "providerProjection": "3040",
+      "missingProvider": [],
+      "incompleteCoverage": [
+        "CB-004"
+      ],
+      "screenPercent": "3.04",
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    },
+    "kv.reads": {
+      "limit": 100000,
+      "period": "day",
+      "internalOrAdaptive": "4060",
+      "providerProjection": null,
+      "missingProvider": [
+        "CB-004"
+      ],
+      "incompleteCoverage": [
+        "CB-004"
+      ],
+      "screenPercent": "4.06",
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    },
+    "kv.writes": {
+      "limit": 1000,
+      "period": "day",
+      "internalOrAdaptive": null,
+      "providerProjection": null,
+      "missingProvider": [
+        "CB-004"
+      ],
+      "incompleteCoverage": [
+        "CB-004"
+      ],
+      "screenPercent": null,
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    },
+    "rtdb.downloadBytes": {
+      "limit": 10000000000,
+      "period": "month",
+      "internalOrAdaptive": null,
+      "providerProjection": "5671820",
+      "missingProvider": [],
+      "incompleteCoverage": [
+        "CB-004"
+      ],
+      "screenPercent": "0.0567182",
+      "priorUsage": null,
+      "modeledHeadroom": null,
+      "state": "unknown"
+    }
+  },
+  "plans": {
+    "firebase": "Spark",
+    "workers": "Free",
+    "kv": "Free",
+    "r2Enabled": true
+  },
+  "locations": {
+    "firestore": "Singapore",
+    "rtdb": "asia-southeast1"
+  },
+  "includedPlanFees": {
+    "USD": "0",
+    "PHP": "0"
+  },
+  "r2Standard": {
+    "USD": null,
+    "PHP": null
+  },
+  "selectedMonthlyCharges": {
+    "USD": null,
+    "PHP": null
+  },
+  "fxSource": null,
+  "invoiceTotal": null,
+  "cpuLimitMsPerHTTPRequest": 10,
+  "observedVoteWindowMeanMs": "23.711703947368421052631578947368421052631578947368",
+  "cpuCompliance": "individual request data required",
+  "optimizationInputs": []
+}

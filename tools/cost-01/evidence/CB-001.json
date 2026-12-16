@@ -1,0 +1,89 @@
+{
+  "artifact": "16659419235",
+  "start": "2026-12-13T04:29:00.000Z",
+  "end": "2026-12-13T05:29:00.000Z",
+  "scopeHash": "a21ddc111a2af042a04e6bf51b687e2a0a491ca780446ffadfbe51e48eccc763",
+  "rows": {
+    "firestore.reads": {
+      "status": "provider-reported",
+      "value": 8,
+      "coverageComplete": false,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 32,
+          "coveredMs": 1920000,
+          "latestEnd": "2026-12-13T05:23:00.000Z"
+        },
+        {
+          "points": 32,
+          "coveredMs": 1920000,
+          "latestEnd": "2026-12-13T05:23:00.000Z"
+        }
+      ]
+    },
+    "firestore.writes": {
+      "status": "no-data",
+      "value": null
+    },
+    "firestore.deletes": {
+      "status": "no-data",
+      "value": null
+    },
+    "rtdb.downloadBytes": {
+      "status": "provider-reported",
+      "value": 23797,
+      "coverageComplete": false,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 5,
+          "coveredMs": 299995,
+          "latestEnd": "2026-12-13T05:17:32.000Z"
+        }
+      ]
+    },
+    "rtdb.storageBytes": {
+      "status": "no-data",
+      "value": null
+    },
+    "workers.invocations": {
+      "value": 4,
+      "status": "provider-reported",
+      "coverageComplete": null,
+      "aggregation": "sum",
+      "samplingPossible": true
+    },
+    "workers.cpuMs": {
+      "value": 34.042,
+      "status": "provider-reported",
+      "coverageComplete": null,
+      "aggregation": "sum",
+      "samplingPossible": true
+    },
+    "kv.reads": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "kv.writes": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "kv.deletes": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.classA": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.classB": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.storageBytes": {
+      "value": null,
+      "status": "not-configured"
+    }
+  }
+}

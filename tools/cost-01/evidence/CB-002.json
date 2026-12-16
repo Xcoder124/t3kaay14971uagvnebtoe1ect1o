@@ -1,0 +1,111 @@
+{
+  "artifact": "16661640148",
+  "start": "2026-12-13T06:28:00.000Z",
+  "end": "2026-12-13T06:45:00.000Z",
+  "scopeHash": "a21ddc111a2af042a04e6bf51b687e2a0a491ca780446ffadfbe51e48eccc763",
+  "rows": {
+    "firestore.reads": {
+      "status": "provider-reported",
+      "value": 208,
+      "coverageComplete": true,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 17,
+          "coveredMs": 1020000,
+          "latestEnd": "2026-12-13T06:45:00.000Z"
+        },
+        {
+          "points": 17,
+          "coveredMs": 1020000,
+          "latestEnd": "2026-12-13T06:45:00.000Z"
+        },
+        {
+          "points": 17,
+          "coveredMs": 1020000,
+          "latestEnd": "2026-12-13T06:45:00.000Z"
+        }
+      ]
+    },
+    "firestore.writes": {
+      "status": "provider-reported",
+      "value": 4,
+      "coverageComplete": false,
+      "aggregation": "sum",
+      "coverage": [
+        {
+          "points": 17,
+          "coveredMs": 1020000,
+          "latestEnd": "2026-12-13T06:45:00.000Z"
+        },
+        {
+          "points": 13,
+          "coveredMs": 780000,
+          "latestEnd": "2026-12-13T06:45:00.000Z"
+        },
+        {
+          "points": 13,
+          "coveredMs": 780000,
+          "latestEnd": "2026-12-13T06:45:00.000Z"
+        }
+      ],
+      "operations": {
+        "CREATE": 1,
+        "UPDATE": 1,
+        "UPDATE_NOOP": 2
+      }
+    },
+    "firestore.deletes": {
+      "status": "no-data",
+      "value": null
+    },
+    "rtdb.downloadBytes": {
+      "status": "boundary-overlap",
+      "value": null,
+      "firstIntervalStart": "2026-12-13T06:27:32.001Z",
+      "unfilteredBytes": 33944
+    },
+    "rtdb.storageBytes": {
+      "status": "no-data",
+      "value": null
+    },
+    "workers.invocations": {
+      "value": 126,
+      "status": "provider-reported",
+      "coverageComplete": null,
+      "aggregation": "sum",
+      "samplingPossible": true
+    },
+    "workers.cpuMs": {
+      "value": 444.716,
+      "status": "provider-reported",
+      "coverageComplete": null,
+      "aggregation": "sum",
+      "samplingPossible": true
+    },
+    "kv.reads": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "kv.writes": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "kv.deletes": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.classA": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.classB": {
+      "value": null,
+      "status": "unsupported"
+    },
+    "r2.storageBytes": {
+      "value": null,
+      "status": "not-configured"
+    }
+  }
+}
