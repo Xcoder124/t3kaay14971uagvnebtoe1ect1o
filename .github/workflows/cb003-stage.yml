@@ -10,7 +10,7 @@ jobs:
   stage:
     if: github.event.head_commit.message == 'Stage inactive CB-003 test Worker and check Pages access' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
