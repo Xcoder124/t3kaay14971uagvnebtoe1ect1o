@@ -1,0 +1,31 @@
+name: CB-003 test Worker staging
+on:
+  push:
+    branches: [development/cost-01-benchmark-runner]
+    paths: [.github/workflows/cb003-stage.yml]
+permissions:
+  contents: read
+concurrency: cb003-stage
+jobs:
+  stage:
+    if: github.event.head_commit.message == 'Stage inactive CB-003 test Worker and check Pages access' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: live
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          npm install --prefix deps --ignore-scripts --no-audit esbuild@0.25.12 hono@4.13.24
+          ln -s ../deps/node_modules live/node_modules
+          deps/node_modules/.bin/esbuild live/src/index.js --bundle --format=esm --platform=node --outfile=cb003-worker.mjs
+          echo '9c739e71ab7f35f3d58c7a61e352c6499c51e23d51f210fed01cf1821ac12dbf  cb003-worker.mjs' | sha256sum -c -
+      - run: node live/tools/live-cb003/stage.mjs
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_WORKER_NAME: ${{ vars.CF_WORKER_NAME }}
