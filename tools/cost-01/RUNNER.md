@@ -45,3 +45,7 @@ The default starting count is zero. For an existing test roster, supply expected
 ## GitHub Actions
 
 The workflow runs on pushes to development/cost-01-benchmark-runner and supports manual dispatch once present on the default branch. It uses read-only repository permissions and runs offline checks only. Artifacts expire after 30 days.
+
+## Authenticated test dashboard
+
+For the test-only Live CB-003 dashboard, see [installation and evidence checks](../live-cb003/README.md). This is a separate workflow from the legacy CLI adapter. Use one method per experiment.

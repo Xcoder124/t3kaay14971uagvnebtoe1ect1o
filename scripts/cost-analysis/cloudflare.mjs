@@ -19,6 +19,7 @@ const counters = [
 ];
 
 const routes = new Set([
+    '/admin/cost/cb003/preview', '/admin/cost/cb003/batch', '/admin/cost/cb003/receipt',
     '/settings',
     '/dashboard',
     '/verify',

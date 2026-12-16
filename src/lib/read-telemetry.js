@@ -104,3 +104,4 @@ export function measureBackground(route, task) {
     finally { logReadTelemetry(meter, 'BACKGROUND', route, status, start); }
   });
 }
+export function currentCostMeter(){return storage.getStore()}

@@ -617,7 +617,7 @@ export async function firestoreRunQuery(env, collectionId, { where = [], orderBy
   return rows;
 }
 
-export async function firestoreCount(env, collectionId, where = []) {
+export async function firestoreCount(env, collectionId, where = [], {strict=false}={}) {
   const token = await getGoogleAccessToken(env);
   const structuredQuery = { from: [{ collectionId }] };
   const whereClause = buildWhereClause(where);
@@ -636,6 +636,7 @@ export async function firestoreCount(env, collectionId, where = []) {
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore count ${collectionId} failed`);
   recordFirestoreRead(1);
   const val = data?.[0]?.result?.aggregateFields?.cnt?.integerValue;
+  if(strict && (!/^\d+$/.test(String(val)) || !Number.isSafeInteger(Number(val)))) throw Error("Missing count");
   return Number(val || 0);
 }
 

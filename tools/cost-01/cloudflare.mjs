@@ -19,6 +19,7 @@ const counters = [
 ];
 
 const routes = new Set([
+    '/admin/cost/cb003/preview', '/admin/cost/cb003/batch', '/admin/cost/cb003/receipt',
     '/admin/voters', '/admin/voters/add', '/admin/voters/cache-refresh', '/admin/voters/readiness', '/api/admin/voters/validation',
     '/admin/verify', '/admin/verify-chain', '/admin/integrity-check', '/admin/retally/preview', '/vote/status',
     '/settings',

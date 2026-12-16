@@ -1,3 +1,4 @@
+import {enabled as cb003Enabled,execute as executeCB003} from "../lib/cb003.js";
 import { bindingCall, measureBackground } from "../lib/read-telemetry.js";
 import { sessionRecord, persistLoginSession } from "../lib/auth-session.js";
 import { authRtdb } from "../lib/auth-rtdb.js";
@@ -167,7 +168,65 @@ async function clearFailedLoginKV(env, hashedLVN) {
   if (env.EBOTO_CACHE) await bindingCall(env.EBOTO_CACHE, 'kv', 'delete', `vlock:${hashedLVN}`).catch(() => {});
 }
 
+function newVoterWrite(env,{gradePrefix,sectionPrefix,cleanName,targetGrade,section,hashedCode,encCode}){
+        const lvn = `${gradePrefix}${sectionPrefix}${crypto.randomInt(1000000, 9999999)}`;
+        const hashedLVN = hashLVN(env, lvn);
+        return (
+          buildSetWrite(env, `voters/${hashedLVN}`, {
+            lvnEncrypted: encryptLVN(env, lvn),
+            lvnLast4: lvn.slice(-4),
+            name: cleanName,
+            nameKey: cleanName,
+            grade: targetGrade,
+            section,
+            code: hashedCode,
+            codeHash: encCode,
+            hasVoted: false,
+            addedAt: new Date().toISOString()
+          }, { merge: false, currentDocument:{exists:false} })
+        );
+}
+
+// No registry changes, real names, returned codes, or updates to existing voters.
+function benchmarkIO(env){
+  return {
+    scope:()=>requireElectionScope(env),
+    control:scope=>readElectionControl(env,scope),
+    config:scope=>getUnifiedConfig(env,{scope}),
+    sessions:id=>rtdbGet(env,'activeSessionsByElection/'+id),
+    get:path=>firestoreGet(env,path),
+    count:()=>firestoreCount(env,'voters',[],{strict:true}),
+    list:()=>firestoreList(env,'voters'),
+    async creates(names){
+      const code=crypto.randomUUID().toUpperCase();
+      const hashedCode=await hashPasswordPBKDF2(code);
+      const encCode=encryptAccessCode(env,code);
+      return names.map(cleanName=>newVoterWrite(env,{gradePrefix:'999',sectionPrefix:'998',cleanName,
+        targetGrade:'11',section:'COSTTEST',hashedCode,encCode}));
+    },
+    async commit(scope,control,writes,path,doc){
+      const audit=buildSetWrite(env,path,doc,{merge:false,currentDocument:{exists:false}});
+      await commitAdministrativeMutation(env,scope,control,[...writes,audit]);
+      invalidate("voters:roster");
+    }
+  };
+}
+const benchmark=op=>async c=>{
+  c.header('Cache-Control','no-store');
+  if(!cb003Enabled(c.env))return c.json({code:'DISABLED'},404);
+  try{
+    const body=op==='preview'?null:await c.req.json();
+    const result=await executeCB003(c.env,op,body,benchmarkIO(c.env));
+    return c.json(result);
+  }catch(error){
+    return c.json({code:error?.cb003||'UNCONFIRMED'},409);
+  }
+};
 export function registerVoterRoutes(app) {
+  app.get("/admin/cost/cb003/preview",requireAuth,requireRole("admin"),benchmark("preview"));
+  app.post("/admin/cost/cb003/batch",requireAuth,requireRole("admin"),verifyCSRF,benchmark("batch"));
+  app.post("/admin/cost/cb003/receipt",requireAuth,requireRole("admin"),verifyCSRF,benchmark("receipt"));
+
   app.post("/verify", withAuthLatency(async (c, measure) => {
     const body = await measure("request_body", () => c.req.json()).catch(() => ({}));
     const ip = getClientIp(c);
@@ -570,22 +629,7 @@ export function registerVoterRoutes(app) {
         );
         updated++;
       } else {
-        const lvn = `${gradePrefix}${sectionPrefix}${crypto.randomInt(1000000, 9999999)}`;
-        const hashedLVN = hashLVN(c.env, lvn);
-        writes.push(
-          buildSetWrite(c.env, `voters/${hashedLVN}`, {
-            lvnEncrypted: encryptLVN(c.env, lvn),
-            lvnLast4: lvn.slice(-4),
-            name: cleanName,
-            nameKey: cleanName,
-            grade: targetGrade,
-            section,
-            code: hashedCode,
-            codeHash: encCode,
-            hasVoted: false,
-            addedAt: new Date().toISOString()
-          }, { merge: false, currentDocument:{exists:false} })
-        );
+        writes.push(newVoterWrite(c.env,{gradePrefix,sectionPrefix,cleanName,targetGrade,section,hashedCode,encCode}));
         added++;
       }
     }
