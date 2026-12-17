@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   staging:
+    if: github.ref == 'refs/heads/development/cost-01-benchmark-runner'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
