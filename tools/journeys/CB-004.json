@@ -1,0 +1,517 @@
+{
+  "suite": "CB-004",
+  "id": "2d29885947",
+  "environment": "local Hono + live Firebase isolated namespace",
+  "qualified": false,
+  "providerMatched": false,
+  "events": [
+    {
+      "phase": "journey-0",
+      "path": "/settings",
+      "status": 200,
+      "ms": 531,
+      "at": 1797477466333,
+      "reads": 2,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "d5a40cc8-0751-4a34-8f78-a3a86dc489ff"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1706,
+      "at": 1797477466865,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "8eebb968-255e-4164-8bcf-748af8079d2f"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/candidates",
+      "status": 200,
+      "ms": 795,
+      "at": 1797477468572,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "d0f0fa42-0ae7-448c-90f8-2fcbe8b8b2c2"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 714,
+      "at": 1797477469367,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "c18e56db-faa4-467f-9dbc-9a8d5f0ad363"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/vote",
+      "status": 200,
+      "ms": 3461,
+      "at": 1797477470082,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "189ea4de-418f-4112-bda8-d9f3f998d6ee"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 916,
+      "at": 1797477473544,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "725ce0ca-a623-49a3-a479-acdb4c2c4d6f"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/logout",
+      "status": 200,
+      "ms": 587,
+      "at": 1797477474460,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "2f019d48-1f12-4d97-943b-a9d08fb8d562"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/settings",
+      "status": 200,
+      "ms": 252,
+      "at": 1797477475048,
+      "reads": 1,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "70673586-f298-4f82-835a-e037b47aa5b3"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1338,
+      "at": 1797477475302,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "92afd060-d914-4bee-be27-3409adc74f45"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/candidates",
+      "status": 200,
+      "ms": 768,
+      "at": 1797477476641,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "43cf6fdf-3005-4674-85b1-0936ee44c5d1"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 1698,
+      "at": 1797477477410,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "a3efa999-bd74-4257-b27f-7aed6f485f0f"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/vote",
+      "status": 200,
+      "ms": 2566,
+      "at": 1797477479109,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "0e12c738-4219-4272-955d-832d5b312411"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 731,
+      "at": 1797477481675,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "3a637c96-defe-473f-9c25-f2a4bea25088"
+    },
+    {
+      "phase": "journey-1",
+      "path": "/logout",
+      "status": 200,
+      "ms": 1448,
+      "at": 1797477482407,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "5807c3c2-52e3-41cf-ab3c-6f0fc79f269b"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/settings",
+      "status": 200,
+      "ms": 225,
+      "at": 1797477483855,
+      "reads": 1,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "eb7d9b47-6495-41e5-b2d4-3fd8847bdace"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1385,
+      "at": 1797477484080,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "47848019-95e9-4767-8fae-e40051dd359d"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/candidates",
+      "status": 200,
+      "ms": 725,
+      "at": 1797477485466,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "94088789-e9d7-4318-8390-5a483e28692c"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 767,
+      "at": 1797477486191,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "ecb514c5-39f6-4e63-bce4-4ddc8f4ee4b7"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/vote",
+      "status": 200,
+      "ms": 3412,
+      "at": 1797477486958,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "1886baaf-ded1-4b4a-8671-2e5cb316cfd4"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 720,
+      "at": 1797477490371,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "8fb3e742-d6e4-4590-a560-36e8b2c37313"
+    },
+    {
+      "phase": "journey-2",
+      "path": "/logout",
+      "status": 200,
+      "ms": 569,
+      "at": 1797477491092,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "155e2081-4767-4154-9643-d01d22b93705"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/settings",
+      "status": 200,
+      "ms": 256,
+      "at": 1797477491663,
+      "reads": 1,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "4e3cb9b5-2511-495e-a87b-4a4058557074"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1308,
+      "at": 1797477491919,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "7a3bba84-3a31-493c-b64c-bc589e1eab37"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/candidates",
+      "status": 200,
+      "ms": 732,
+      "at": 1797477493228,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "d04d910a-8305-466a-b601-16bee7ae8863"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 751,
+      "at": 1797477493960,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "108f72ba-bef4-4e86-844b-0a925385e9a4"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/vote",
+      "status": 200,
+      "ms": 2508,
+      "at": 1797477494712,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "a819a917-bd1b-4780-ae81-7b5d50c6161f"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 773,
+      "at": 1797477497220,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "1ba7e24d-c4bc-4d4f-bd1d-2b8fcdfa85c7"
+    },
+    {
+      "phase": "journey-3",
+      "path": "/logout",
+      "status": 200,
+      "ms": 608,
+      "at": 1797477497993,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "5e460e03-b788-4c62-bbf5-5cb7e72ce19e"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/settings",
+      "status": 200,
+      "ms": 491,
+      "at": 1797477498602,
+      "reads": 2,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "49fd84e5-1080-424b-93b1-ccab5ef920dc"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1532,
+      "at": 1797477499095,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "fa3dab26-4a33-45a2-acfd-4aff53d38ad2"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/candidates",
+      "status": 200,
+      "ms": 751,
+      "at": 1797477500628,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "ccad2be9-c158-403c-8b48-f0b50d89c7c8"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 1643,
+      "at": 1797477501379,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "b318be72-f8a9-48e5-9fee-f99d3a81994f"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/vote",
+      "status": 200,
+      "ms": 2432,
+      "at": 1797477503023,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "a262eab3-1e5e-48a9-a7c4-68fd805a289c"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 736,
+      "at": 1797477505455,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "584ad0f2-99f8-41b3-b52e-c4032574f908"
+    },
+    {
+      "phase": "journey-4",
+      "path": "/logout",
+      "status": 200,
+      "ms": 570,
+      "at": 1797477506191,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "467feca7-fe78-4e78-8cf5-980600292856"
+    }
+  ],
+  "results": [
+    {
+      "phase": "journey-0",
+      "passed": true
+    },
+    {
+      "phase": "journey-1",
+      "passed": true
+    },
+    {
+      "phase": "journey-2",
+      "passed": true
+    },
+    {
+      "phase": "journey-3",
+      "passed": true
+    },
+    {
+      "phase": "journey-4",
+      "passed": true
+    }
+  ],
+  "started": "2026-12-17T03:17:46.332Z",
+  "distinct": 5,
+  "recorded": 5,
+  "end": "2026-12-17T03:18:27.240Z",
+  "background": [
+    {
+      "eventId": "0baf435c-bbd2-4f38-99f1-aae1a1aae6db",
+      "parentEventId": "189ea4de-418f-4112-bda8-d9f3f998d6ee",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    },
+    {
+      "eventId": "c97cd094-658b-4356-bde5-b9134ebe6cbb",
+      "parentEventId": "0e12c738-4219-4272-955d-832d5b312411",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    },
+    {
+      "eventId": "a24c8883-2062-4b63-8830-efb61337c12f",
+      "parentEventId": "1886baaf-ded1-4b4a-8671-2e5cb316cfd4",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    },
+    {
+      "eventId": "1a462b67-d111-495f-b8e3-0c2db167ac65",
+      "parentEventId": "a819a917-bd1b-4780-ae81-7b5d50c6161f",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    },
+    {
+      "eventId": "964f4fec-e1b7-47fa-a371-e10bc9f61e5b",
+      "parentEventId": "a262eab3-1e5e-48a9-a7c4-68fd805a289c",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    }
+  ]
+}

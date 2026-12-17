@@ -1,0 +1,364 @@
+{
+  "suite": "CB-005",
+  "id": "771b59fa71",
+  "environment": "local Hono + live Firebase isolated namespace",
+  "qualified": false,
+  "providerMatched": false,
+  "events": [
+    {
+      "phase": "EX-01",
+      "path": "/verify",
+      "status": 401,
+      "ms": 1892,
+      "at": 1797477691302,
+      "reads": 3,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "8b9f9763-96ee-4452-b6fe-091ecb63907a"
+    },
+    {
+      "phase": "EX-02",
+      "path": "/verify",
+      "status": 401,
+      "ms": 693,
+      "at": 1797477694470,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 1,
+      "eventId": "95d31a31-7de2-45e3-85e0-ad52f05867ea"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1408,
+      "at": 1797477695440,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "dcd8a109-6d69-452f-906b-a85c988c7301"
+    },
+    {
+      "phase": "preparation",
+      "path": "/vote",
+      "status": 200,
+      "ms": 3193,
+      "at": 1797477696849,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "479b5516-92ce-4403-920e-4ce16f4184c2"
+    },
+    {
+      "phase": "EX-03",
+      "path": "/verify",
+      "status": 403,
+      "ms": 1822,
+      "at": 1797477700280,
+      "reads": 3,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "bd6713d9-ae68-49b9-84bf-f6220fbdcff8"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1204,
+      "at": 1797477702360,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "734b02e4-b7e5-4ec7-9065-7d6df70e67c9"
+    },
+    {
+      "phase": "EX-04",
+      "path": "/vote",
+      "status": 403,
+      "ms": 1040,
+      "at": 1797477704042,
+      "reads": 4,
+      "writes": 0,
+      "rtdb": 1,
+      "eventId": "88eb06ad-58ca-4d21-a9e4-985ce92be6a8"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1077,
+      "at": 1797477706158,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "edde0184-d487-424b-96f7-5d78a0430d59"
+    },
+    {
+      "phase": "EX-05",
+      "path": "/vote",
+      "status": 200,
+      "ms": 2186,
+      "at": 1797477707466,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "4c8c65cb-b6a3-4698-a53a-04e1bf4b15f4"
+    },
+    {
+      "phase": "EX-05",
+      "path": "/vote",
+      "status": 200,
+      "ms": 3209,
+      "at": 1797477709652,
+      "reads": 8,
+      "writes": 0,
+      "rtdb": 1,
+      "eventId": "31968dd6-914c-4f9e-9d51-bf608b095dbf"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1248,
+      "at": 1797477713108,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "fbf1e1c4-6ca2-4fc4-82ed-d996944a9234"
+    },
+    {
+      "phase": "EX-06",
+      "path": "/vote",
+      "status": 200,
+      "ms": 2352,
+      "at": 1797477714615,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "9e963222-e7ad-4ffa-93df-7d7ac6bb47a6"
+    },
+    {
+      "phase": "EX-06",
+      "path": "/vote/recovery",
+      "status": 200,
+      "ms": 1752,
+      "at": 1797477716967,
+      "reads": 4,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "5cd88271-650a-48ab-9452-41db70025f1d"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1299,
+      "at": 1797477718948,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "e2794449-df0b-41b9-9e13-f746147deb82"
+    },
+    {
+      "phase": "EX-10",
+      "path": "/logout",
+      "status": 200,
+      "ms": 535,
+      "at": 1797477720467,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "a42e6cc2-e139-4018-aa1a-86a0bcc5a5e9"
+    },
+    {
+      "phase": "EX-10",
+      "path": "/vote/status",
+      "status": 401,
+      "ms": 228,
+      "at": 1797477721003,
+      "reads": 1,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "9c0fa9de-0a9c-4443-b361-60a982c50875"
+    },
+    {
+      "phase": "EX-09",
+      "path": "/admin/recovery/process",
+      "status": 200,
+      "ms": 501,
+      "at": 1797477721713,
+      "reads": 1,
+      "writes": 1,
+      "rtdb": 0,
+      "eventId": "38efffb8-31f5-4b56-bf44-b7df54b7bc16"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 1328,
+      "at": 1797477722443,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "e28ff73d-e190-47eb-8cb3-008613f92d1a"
+    },
+    {
+      "phase": "preparation",
+      "path": "/recovery/credential",
+      "status": 200,
+      "ms": 2972,
+      "at": 1797477723774,
+      "reads": 10,
+      "writes": 2,
+      "rtdb": 0,
+      "eventId": "8503470e-93b9-4f7e-b05a-d6b32c3040f1"
+    },
+    {
+      "phase": "EX-07",
+      "path": "/admin/recovery/process",
+      "status": 200,
+      "ms": 4035,
+      "at": 1797477727006,
+      "reads": 15,
+      "writes": 9,
+      "rtdb": 3,
+      "eventId": "dd456c04-f410-4954-8937-56e4a236c8cc"
+    },
+    {
+      "phase": "EX-08",
+      "path": "/admin/recovery/process",
+      "status": 200,
+      "ms": 1668,
+      "at": 1797477731502,
+      "reads": 6,
+      "writes": 1,
+      "rtdb": 0,
+      "eventId": "a7332a80-c771-4b2a-a219-571b3f7eebd3"
+    }
+  ],
+  "results": [
+    {
+      "phase": "EX-01",
+      "before": 0,
+      "after": 0,
+      "passed": true
+    },
+    {
+      "phase": "EX-02",
+      "before": 0,
+      "after": 0,
+      "passed": true
+    },
+    {
+      "phase": "EX-03",
+      "before": 1,
+      "after": 1,
+      "passed": true
+    },
+    {
+      "phase": "EX-04",
+      "before": 1,
+      "after": 1,
+      "passed": true
+    },
+    {
+      "phase": "EX-05",
+      "before": 1,
+      "after": 2,
+      "passed": true
+    },
+    {
+      "phase": "EX-06",
+      "before": 2,
+      "after": 3,
+      "passed": true
+    },
+    {
+      "phase": "EX-10",
+      "before": 3,
+      "after": 3,
+      "passed": true
+    },
+    {
+      "phase": "EX-09",
+      "before": 3,
+      "after": 3,
+      "passed": true
+    },
+    {
+      "phase": "EX-07",
+      "before": 3,
+      "after": 4,
+      "passed": true
+    },
+    {
+      "phase": "EX-08",
+      "before": 4,
+      "after": 4,
+      "passed": true
+    }
+  ],
+  "started": "2026-12-17T03:21:31.077Z",
+  "recorded": 4,
+  "end": "2026-12-17T03:22:13.624Z",
+  "background": [
+    {
+      "eventId": "279efc14-5506-4b79-9631-cdb9edb05dea",
+      "parentEventId": "479b5516-92ce-4403-920e-4ce16f4184c2",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    },
+    {
+      "eventId": "064ac9cf-c9f1-424f-96f9-dcb5a0a23320",
+      "parentEventId": "4c8c65cb-b6a3-4698-a53a-04e1bf4b15f4",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    },
+    {
+      "eventId": "34c1abfe-90be-4083-a993-0b13c31c78a6",
+      "parentEventId": "9e963222-e7ad-4ffa-93df-7d7ac6bb47a6",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    }
+  ]
+}
