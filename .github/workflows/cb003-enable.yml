@@ -1,0 +1,31 @@
+name: CB-003 test Worker activation
+on:
+  push:
+    branches: [development/cost-01-benchmark-runner]
+    paths: [.github/workflows/cb003-enable.yml]
+permissions:
+  contents: read
+concurrency: cb003-stage
+jobs:
+  stage:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Enable bounded CB-003 on test Worker for 4J6LU4uHIj' 
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: live
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          npm install --prefix deps --ignore-scripts --no-audit esbuild@0.25.12 hono@4.13.24
+          ln -s ../deps/node_modules live/node_modules
+          deps/node_modules/.bin/esbuild live/src/index.js --bundle --format=esm --platform=node --outfile=cb003-worker.mjs
+          echo '5ba627c59339126531e6edcfdcc52c2a49c51b7dacf208a5b899b46469476abc  cb003-worker.mjs' | sha256sum -c -
+      - run: node live/tools/live-cb003/enable.mjs
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_WORKER_NAME: ${{ vars.CF_WORKER_NAME }}

@@ -1,3 +1,5 @@
+import {requireSuperAdmin as benchmarkAdmin} from '../middleware/auth.js'
+import {panel} from '../lib/cb003-panel.js'
 import {enabled as cb003Enabled,execute as executeCB003} from "../lib/cb003.js";
 import { bindingCall, measureBackground } from "../lib/read-telemetry.js";
 import { sessionRecord, persistLoginSession } from "../lib/auth-session.js";
@@ -216,6 +218,8 @@ const benchmark=op=>async c=>{
   if(!cb003Enabled(c.env))return c.json({code:'DISABLED'},404);
   try{
     const body=op==='preview'?null:await c.req.json();
+    if(op==='batch'&&c.env.CB003_TEST_ELECTION==='4J6LU4uHIj'&&
+      (body.base!==51||body.version!==2||body.size!==50||body.batches!==5))return c.json({code:'PLAN_MISMATCH'},409)
     const result=await executeCB003(c.env,op,body,benchmarkIO(c.env));
     return c.json(result);
   }catch(error){
@@ -223,9 +227,16 @@ const benchmark=op=>async c=>{
   }
 };
 export function registerVoterRoutes(app) {
-  app.get("/admin/cost/cb003/preview",requireAuth,requireRole("admin"),benchmark("preview"));
-  app.post("/admin/cost/cb003/batch",requireAuth,requireRole("admin"),verifyCSRF,benchmark("batch"));
-  app.post("/admin/cost/cb003/receipt",requireAuth,requireRole("admin"),verifyCSRF,benchmark("receipt"));
+  app.get("/admin/cost/cb003/panel",requireAuth,benchmarkAdmin,c=>{
+    c.header('Cache-Control','no-store')
+    if(!cb003Enabled(c.env))return c.notFound()
+    const nonce=crypto.randomUUID()
+    c.header('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-"+nonce+"'")
+    return c.html(panel(nonce))
+  })
+  app.get("/admin/cost/cb003/preview",requireAuth,benchmarkAdmin,benchmark("preview"));
+  app.post("/admin/cost/cb003/batch",requireAuth,benchmarkAdmin,verifyCSRF,benchmark("batch"));
+  app.post("/admin/cost/cb003/receipt",requireAuth,benchmarkAdmin,verifyCSRF,benchmark("receipt"));
 
   app.post("/verify", withAuthLatency(async (c, measure) => {
     const body = await measure("request_body", () => c.req.json()).catch(() => ({}));

@@ -1,4 +1,5 @@
 export const telemetryRoutes = [
+  ["GET","/admin/cost/cb003/panel"],
   ["GET","/admin/cost/cb003/preview"],
   ["POST","/admin/cost/cb003/batch"],
   ["POST","/admin/cost/cb003/receipt"],
