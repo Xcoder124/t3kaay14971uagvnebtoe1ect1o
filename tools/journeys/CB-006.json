@@ -1,0 +1,200 @@
+{
+  "suite": "CB-006",
+  "id": "900479088a",
+  "environment": "local Hono + live Firebase isolated namespace",
+  "qualified": false,
+  "providerMatched": false,
+  "events": [
+    {
+      "phase": "journey-0",
+      "path": "/settings",
+      "status": 200,
+      "ms": 1440,
+      "at": 1797478137679,
+      "reads": 2,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "61b0a33c-0b16-4ece-a987-88eee7832ca1"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/verify",
+      "status": 200,
+      "ms": 2676,
+      "at": 1797478139120,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "0aca8625-b235-4b19-a326-30d40af36ad7"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/candidates",
+      "status": 200,
+      "ms": 1610,
+      "at": 1797478141798,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "b6942561-84ee-4fff-afff-3e0ad34e2d91"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 789,
+      "at": 1797478143408,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "05556352-44f3-4e3e-a562-e497b17c9053"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/vote",
+      "status": 200,
+      "ms": 3471,
+      "at": 1797478144198,
+      "reads": 6,
+      "writes": 5,
+      "rtdb": 1,
+      "eventId": "65054bf3-d907-4c44-b518-621f5dc5f60c"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/vote/status",
+      "status": 200,
+      "ms": 1230,
+      "at": 1797478147670,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "0d0bdb08-1519-4150-b2f6-810c3d2dbac2"
+    },
+    {
+      "phase": "journey-0",
+      "path": "/logout",
+      "status": 200,
+      "ms": 548,
+      "at": 1797478148900,
+      "reads": 0,
+      "writes": 1,
+      "rtdb": 1,
+      "eventId": "dba435f4-49e9-4582-9ef9-3c318fd902ee"
+    },
+    {
+      "phase": "preparation",
+      "path": "/verify",
+      "status": 200,
+      "ms": 2052,
+      "at": 1797478149449,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 4,
+      "eventId": "a7bffd99-b710-4c51-b0b9-ffda51363ab7"
+    },
+    {
+      "phase": "CL-01",
+      "path": "ensureScheduledClosure",
+      "at": 1797478167163,
+      "ms": 2377,
+      "eventId": "29a7a4e0-da93-4d08-89b3-ff5dc6871df2",
+      "reads": 2,
+      "writes": 3,
+      "rtdb": 2,
+      "status": 200
+    },
+    {
+      "phase": "CL-02",
+      "path": "/vote",
+      "status": 409,
+      "ms": 1669,
+      "at": 1797478170045,
+      "reads": 3,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "1b285a6f-5fdc-4ac0-9826-b8f10d51f9f7"
+    },
+    {
+      "phase": "internal-retally",
+      "path": "retally",
+      "at": 1797478171963,
+      "ms": 3333,
+      "eventId": "bf62a827-f7dc-466f-aed5-c4f5e6407db1",
+      "reads": 15,
+      "writes": 2,
+      "rtdb": 0,
+      "status": 200
+    },
+    {
+      "phase": "CL-04",
+      "path": "/admin/verify-chain",
+      "status": 200,
+      "ms": 1717,
+      "at": 1797478175776,
+      "reads": 5,
+      "writes": 0,
+      "rtdb": 0,
+      "eventId": "29d48297-554d-466d-85d0-38cbef054c3a"
+    },
+    {
+      "phase": "CL-05",
+      "path": "/admin/integrity-check",
+      "status": 200,
+      "ms": 1416,
+      "at": 1797478177494,
+      "reads": 9,
+      "writes": 1,
+      "rtdb": 0,
+      "eventId": "9d7eca16-d8b3-49c7-a4ad-2088ff4d3247"
+    }
+  ],
+  "results": [
+    {
+      "phase": "CL-01",
+      "passed": true
+    },
+    {
+      "phase": "CL-02",
+      "passed": true
+    },
+    {
+      "phase": "internal-retally",
+      "passed": true
+    },
+    {
+      "phase": "CL-04",
+      "passed": true
+    },
+    {
+      "phase": "CL-05",
+      "passed": true
+    }
+  ],
+  "started": "2026-12-17T03:28:57.677Z",
+  "deadline": 1797478165957,
+  "recorded": 1,
+  "distinct": 1,
+  "end": "2026-12-17T03:29:39.953Z",
+  "background": [
+    {
+      "eventId": "7d948de5-556a-4944-b21b-e781e9022c39",
+      "parentEventId": "65054bf3-d907-4c44-b518-621f5dc5f60c",
+      "estimatedReads": 0,
+      "status": 200,
+      "resources": {
+        "rtdbTransactionAttempts": 1,
+        "rtdbRequests": 3,
+        "rtdb.method.GET": 1,
+        "externalFetchAttempts": 3,
+        "rtdb.fetchAttempts": 3,
+        "rtdb.method.DELETE": 1,
+        "rtdb.http.200": 3,
+        "rtdbDeclaredResponseBytes": 172,
+        "rtdbConsumedBodyBytes": 168,
+        "rtdb.method.PUT": 1,
+        "rtdbRequestBodyBytes": 164
+      }
+    }
+  ]
+}

@@ -1,0 +1,255 @@
+{
+  "decision": "hold",
+  "qualified": false,
+  "monetaryBaseline": null,
+  "matchedProviderTotals": null,
+  "backgroundCorrection": null,
+  "units": {
+    "reads": "estimated Firestore reads",
+    "writes": "recorded Firestore writes",
+    "rtdb": "RTDB requests"
+  },
+  "historical": [
+    {
+      "benchmark": "CB-001",
+      "window": {
+        "start": "2026-12-13T04:29:00Z",
+        "end": "2026-12-13T05:29:00Z"
+      },
+      "internal": {
+        "reads": 12,
+        "writes": null
+      },
+      "confirmedUnits": null
+    },
+    {
+      "benchmark": "CB-002",
+      "window": {
+        "start": "2026-12-13T06:28:00Z",
+        "end": "2026-12-13T06:45:00Z"
+      },
+      "internal": {
+        "reads": 257,
+        "writes": 2
+      },
+      "confirmedUnits": null
+    },
+    {
+      "benchmark": "CB-003",
+      "window": {
+        "start": "2026-12-13T07:06:00Z",
+        "end": "2026-12-13T07:09:00Z"
+      },
+      "internal": {
+        "reads": 1841,
+        "writes": 278
+      },
+      "confirmedUnits": null
+    },
+    {
+      "benchmark": "CB-004",
+      "window": {
+        "start": "2026-12-13T07:54:00Z",
+        "end": "2026-12-13T08:00:00Z"
+      },
+      "internal": {
+        "reads": 607,
+        "writes": 250
+      },
+      "confirmedUnits": null
+    }
+  ],
+  "trials": [
+    {
+      "benchmark": "CB-003",
+      "run": "153dee39c97d486f806eb1541e81ebdb",
+      "initial": 51,
+      "registered": 250,
+      "final": 301,
+      "estimatedBatchReads": 784,
+      "recordedBatchWrites": 260,
+      "qualified": false,
+      "providerMatched": false,
+      "start": "2026-12-17T03:08:37.137Z",
+      "end": "2026-12-17T03:08:48.647Z",
+      "environment": "test Worker, batch requests only"
+    },
+    {
+      "benchmark": "CB-004",
+      "environment": "local Hono + live Firebase isolated namespace",
+      "start": "2026-12-17T03:17:46.332Z",
+      "end": "2026-12-17T03:18:27.240Z",
+      "phases": {
+        "journey-0": {
+          "reads": 20,
+          "writes": 6,
+          "rtdb": 9
+        },
+        "journey-1": {
+          "reads": 19,
+          "writes": 6,
+          "rtdb": 9
+        },
+        "journey-2": {
+          "reads": 19,
+          "writes": 6,
+          "rtdb": 9
+        },
+        "journey-3": {
+          "reads": 19,
+          "writes": 6,
+          "rtdb": 9
+        },
+        "journey-4": {
+          "reads": 20,
+          "writes": 6,
+          "rtdb": 9
+        }
+      },
+      "excluded": [],
+      "totals": {
+        "reads": 97,
+        "writes": 30,
+        "rtdb": 45
+      },
+      "recorded": 5,
+      "qualified": false,
+      "providerMatched": false,
+      "perJourney": {
+        "reads": 19.4,
+        "writes": 6,
+        "rtdb": 9,
+        "withinRunReadSD": 0.5477225575051661
+      }
+    },
+    {
+      "benchmark": "CB-005",
+      "environment": "local Hono + live Firebase isolated namespace",
+      "start": "2026-12-17T03:21:31.077Z",
+      "end": "2026-12-17T03:22:13.624Z",
+      "phases": {
+        "EX-01": {
+          "reads": 3,
+          "writes": 1,
+          "rtdb": 1
+        },
+        "EX-02": {
+          "reads": 3,
+          "writes": 0,
+          "rtdb": 1
+        },
+        "preparation": {
+          "reads": 34,
+          "writes": 7,
+          "rtdb": 28
+        },
+        "EX-03": {
+          "reads": 3,
+          "writes": 1,
+          "rtdb": 1
+        },
+        "EX-04": {
+          "reads": 4,
+          "writes": 0,
+          "rtdb": 1
+        },
+        "EX-05": {
+          "reads": 14,
+          "writes": 5,
+          "rtdb": 5
+        },
+        "EX-06": {
+          "reads": 10,
+          "writes": 5,
+          "rtdb": 4
+        },
+        "EX-10": {
+          "reads": 1,
+          "writes": 1,
+          "rtdb": 1
+        },
+        "EX-09": {
+          "reads": 1,
+          "writes": 1,
+          "rtdb": 0
+        },
+        "EX-07": {
+          "reads": 15,
+          "writes": 9,
+          "rtdb": 3
+        },
+        "EX-08": {
+          "reads": 6,
+          "writes": 1,
+          "rtdb": 0
+        }
+      },
+      "excluded": [
+        "preparation"
+      ],
+      "totals": {
+        "reads": 60,
+        "writes": 24,
+        "rtdb": 17
+      },
+      "recorded": 4,
+      "qualified": false,
+      "providerMatched": false
+    },
+    {
+      "benchmark": "CB-006",
+      "environment": "local Hono + live Firebase isolated namespace",
+      "start": "2026-12-17T03:28:57.677Z",
+      "end": "2026-12-17T03:29:39.953Z",
+      "phases": {
+        "journey-0": {
+          "reads": 20,
+          "writes": 6,
+          "rtdb": 9
+        },
+        "preparation": {
+          "reads": 3,
+          "writes": 0,
+          "rtdb": 4
+        },
+        "CL-01": {
+          "reads": 2,
+          "writes": 3,
+          "rtdb": 2
+        },
+        "CL-02": {
+          "reads": 3,
+          "writes": 0,
+          "rtdb": 0
+        },
+        "internal-retally": {
+          "reads": 15,
+          "writes": 2,
+          "rtdb": 0
+        },
+        "CL-04": {
+          "reads": 5,
+          "writes": 0,
+          "rtdb": 0
+        },
+        "CL-05": {
+          "reads": 9,
+          "writes": 1,
+          "rtdb": 0
+        }
+      },
+      "excluded": [
+        "journey-0",
+        "preparation"
+      ],
+      "totals": {
+        "reads": 34,
+        "writes": 6,
+        "rtdb": 2
+      },
+      "recorded": 1,
+      "qualified": false,
+      "providerMatched": false
+    }
+  ]
+}

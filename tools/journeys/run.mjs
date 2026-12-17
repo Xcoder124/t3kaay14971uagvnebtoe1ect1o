@@ -7,9 +7,10 @@ import {registerVotingRoutes} from '../../src/routes/voting.js'
 import {registerAuthRoutes} from '../../src/routes/auth.js'
 import {registerCandidateRoutes} from '../../src/routes/candidates.js'
 import {registerQrRoutes,getQrKeyring} from '../../src/routes/qr.js'
-import {registerSettingsRoutes} from '../../src/routes/settings.js'
+import {executeResultOperation} from '../../src/lib/result-operations.js'
+import {ensureScheduledClosure,registerSettingsRoutes} from '../../src/routes/settings.js'
 import {withReadTelemetry} from '../../src/lib/read-telemetry.js'
-import {withOAuthContext,firestoreCommit,buildSetWrite,firestoreList,rtdbSet,signJwtHS256} from '../../src/lib/firebase.js'
+import {withOAuthContext,firestoreGet,firestoreCommit,buildSetWrite,firestoreList,rtdbSet,signJwtHS256} from '../../src/lib/firebase.js'
 import {hashLVN,hashPasswordPBKDF2,hashCandidateId} from '../../src/lib/crypto.js'
 import {candidateVersion} from '../../src/lib/candidate-snapshot.js'
 import qr from './client.cjs'
@@ -17,7 +18,7 @@ import {evaluate} from '../cost-01/engine/cb005.mjs'
 const check=(ok,why)=>{if(!ok)throw Error(why)}
 const secret=()=>randomBytes(32).toString('hex')
 const [suite,file]=process.argv.slice(2)
-check(['CB-004','CB-005'].includes(suite)&&file,'suite and new output required')
+check(['CB-004','CB-005','CB-006'].includes(suite)&&file,'suite and new output required')
 const k=JSON.parse(readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS))
 check(k.project_id===project&&k.type==='service_account','wrong project')
 const id=secret().slice(0,10)
@@ -33,10 +34,10 @@ const voters=Array.from({length:6},(_,i)=>({lvn:'999998'+(1000000+i),code:secret
 const payload={president:[{id:'candidate1',name:'Synthetic A',hash:hashCandidateId(env,'candidate1')}]}
 const version=candidateVersion(id,payload)
 const now=Date.now()
-const scope={electionId:id,configVersion:1,isLive:true,isPaused:false,isQueue:false,isMockElection:false,gradeSessions:{'11':true},activeGrade:'11',votingTimeLimitMinutes:10,schedule:{voting:{opensAtMs:now-60000,closesAtMs:now+1800000,formallyClosed:false}}}
+const scope={electionId:id,configVersion:1,isLive:true,isPaused:false,isQueue:false,isMockElection:false,gradeSessions:{'11':true},activeGrade:'11',votingTimeLimitMinutes:10,schedule:{voting:{opensAtMs:now-60000,closesAtMs:now+(suite==='CB-006'?30000:1800000),formallyClosed:false}}}
 const create=(path,data)=>buildSetWrite(env,path,data,{merge:false,currentDocument:{exists:false}})
 const uid=i=>hashLVN(env,voters[i].lvn)
-const seed=async()=>firestoreCommit(env,[create('aggregates/dashboard',{electionId:id,stats:{total:6,voted:0}}),create('settings/electionStatus',scope),create('election_controls/'+id,{electionId:id,schemaVersion:1,revision:0,mode:'OPEN'}),create('app_config/candidates_static',{electionId:id,payload,candidateVersion:version}),...await Promise.all(voters.map(async(v,i)=>create('voters/'+uid(i),{name:'Fixture '+i,code:await hashPasswordPBKDF2(v.code),grade:'11',section:'COSTTEST',hasVoted:false})))])
+const seed=async()=>firestoreCommit(env,[...(suite==='CB-006'?[create('candidate_snapshots/'+id+'_'+version,{electionId:id,payload,candidateVersion:version})]:[]),create('aggregates/dashboard',{electionId:id,stats:{total:6,voted:0}}),create('settings/electionStatus',scope),create('election_controls/'+id,{electionId:id,schemaVersion:1,revision:0,mode:'OPEN'}),create('app_config/candidates_static',{electionId:id,payload,candidateVersion:version}),...await Promise.all(voters.map(async(v,i)=>create('voters/'+uid(i),{name:'Fixture '+i,code:await hashPasswordPBKDF2(v.code),grade:'11',section:'COSTTEST',hasVoted:false})))])
 let phase='setup'
 const sessions={}
 async function req(i,path,body,drop=false){
@@ -80,10 +81,11 @@ async function run(){
   const rows=await votes(),roster=await firestoreList(env,'voters')
   check(rows.length===5&&roster.filter(v=>v.hasVoted&&v.votedElectionId===id).length===5,'independent count')
   report.distinct=5;report.recorded=rows.length
- }else await exceptions()
+ }else if(suite==='CB-006')await closure()
+ else await exceptions()
  report.end=new Date().toISOString();save()
 }
-withOAuthContext(run).catch(e=>{console.error('STOP',e.status||e.code||e.name,e.stack?.split('\n')[1]?.slice(0,120));process.exitCode=1})
+withOAuthContext(run).catch(e=>{console.error('STOP',phase,e.status||e.code||e.name,e.stack?.split('\n')[1]?.slice(0,120));process.exitCode=1})
 async function exceptions(){
  const setup=async i=>{phase='preparation';check((await login(i)).status===200,'setup login')}
  const scenario=async (name,fn)=>{
@@ -128,4 +130,42 @@ async function exceptions(){
  await scenario('EX-08',async()=>({first:await processQr(pkg.text)}))
  report.recorded=(await votes()).length
  check(report.results.length===10&&report.results.every(r=>r.passed)&&report.recorded===4,'incomplete')
+}
+
+async function closure(){
+ await journey(0)
+ report.results=[]
+ phase='preparation'
+ check((await login(1)).status===200,'login')
+ const csrf=secret()
+ sessions.fixture={csrf,cookie:'__session='+await signJwtHS256({role:'superadmin',uid:'fixture',csrfToken:csrf,jti:secret()},env.JWT_SECRET,600)}
+ const control=()=>firestoreGet(env,'election_controls/'+id)
+ const deadline=report.deadline=scope.schedule.voting.closesAtMs
+ check((await votes()).length===1&&(await control()).mode==='OPEN'&&Date.now()<deadline,'before')
+ const pass=ok=>{check(ok,phase);report.results.push({phase,passed:true});save()}
+ const meter=(path,fn)=>withReadTelemetry(async m=>{
+  const at=Date.now(),result=await fn()
+  report.events.push({phase,path,at,ms:Date.now()-at,eventId:m.eventId,reads:m.estimatedReads,writes:m.resources.firestoreWrites||0,rtdb:m.resources.rtdbRequests||0,status:200})
+  save()
+  return result
+ })
+ phase='CL-01'
+ await new Promise(resolve=>setTimeout(resolve,deadline-Date.now()+1200))
+ await meter('ensureScheduledClosure',()=>ensureScheduledClosure(env,null,{expectedElectionId:id}))
+ const s=await firestoreGet(env,'settings/electionStatus'),v=s.schedule.voting
+ pass(s.electionId===id&&s.isLive===false&&v.formallyClosed===true&&v.autoClosureCommitted===true&&v.closesAtMs===deadline&&(await control()).mode==='CLOSED')
+ phase='CL-02'
+ const rejected=await req(1,'/vote',ballot())
+ pass(rejected.status===409&&rejected.body.code==='ELECTION_CONTROL_UNAVAILABLE'&&(await votes()).length===1)
+ phase='internal-retally'
+ const t=await meter('retally',()=>executeResultOperation(env,{operation:'retally',body:{electionId:id,confirmation:'RE-TALLY RESULTS'},actor:'fixture'}))
+ const d=await firestoreGet(env,'aggregates/dashboard')
+ pass(t.success&&t.publication===false&&d.electionId===id&&d.stats.voted===1&&!await firestoreGet(env,'published_results/'+id))
+ phase='CL-04'
+ const a=(await req('fixture','/admin/verify-chain')).body
+ pass(a.valid&&a.scopeComplete&&a.totalVotes===1)
+ phase='CL-05'
+ const i=(await req('fixture','/admin/integrity-check',{})).body
+ pass(i.electionId===id&&i.status==='MATCH'&&i.snapshotComplete&&i.verificationComplete&&i.chain.status==='MATCH'&&i.chain.totalVotes===1&&i.tally.status==='MATCH'&&i.tally.countedBallots===1&&i.reconciliation.countsMatch&&i.reconciliation.activeBallots===1&&i.reconciliation.aggregateVoted===1&&(await votes()).length===1)
+ report.distinct=report.recorded=1
 }

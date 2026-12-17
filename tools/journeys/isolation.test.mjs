@@ -40,3 +40,15 @@ test('consume only the temporary versioned QR pointer',async()=>{
  await assert.rejects(run({delete:db+pointer}))
  await assert.rejects(run({...op,delete:db+pointer.replace(id,'fakeid')}))
 })
+test('historical queries stay inside the fixture',async()=>{
+ const opts=from=>({body:JSON.stringify({readTime:'2026-12-17T00:00:00Z',structuredQuery:{from:[from]}})})
+ const query=url+':runQuery',ok=opts({collectionId:'votes'})
+ const send=isolate(id,u=>{
+  assert.equal(u.pathname,'/v1/'+db+prefix.slice(0,-1)+':runQuery')
+  return Response.json([{document:{name:db+prefix+'votes/x'}}])
+ })
+ assert.equal((await (await send(query,ok)).json())[0].document.name,db+'/votes/x')
+ await assert.rejects(send(query,opts({collectionId:'votes',allDescendants:true})))
+ await assert.rejects(send(query,opts({collectionId:'settings'})))
+ await assert.rejects(isolate(id,()=>Response.json([{document:{name:db+'/votes/x'}}]))(query,ok))
+})

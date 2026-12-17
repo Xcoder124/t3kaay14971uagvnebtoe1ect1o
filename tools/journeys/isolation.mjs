@@ -9,6 +9,20 @@ export function isolate(id,send){
   if(u.protocol!=='https:'||u.port||u.username||u.password)throw Error('unexpected origin')
   if(u.hostname===host)u.pathname=root+u.pathname
   else if(u.hostname==='firestore.googleapis.com'){
+   if(u.pathname===db+':runQuery'){
+    const b=JSON.parse(opt.body),q=b.structuredQuery,c=q?.from?.[0]?.collectionId
+    if(!b.readTime||!['votes','voters','_meta'].includes(c)||q.from.length!==1||
+       Object.keys(q.from[0]).length!==1||q.startAt||Object.keys(b).some(k=>!['structuredQuery','readTime'].includes(k)))throw Error('unexpected query')
+    u.pathname=db+root+':runQuery'
+    const res=await send(u,opt)
+    if(!res.ok)return res
+    const rows=await res.json(),prefix=db.slice(4)+root+'/'+c+'/'
+    for(const row of rows)if(row.document){
+     if(!row.document.name.startsWith(prefix))throw Error('unscoped result')
+     row.document.name=db.slice(4)+'/'+c+'/'+row.document.name.slice(prefix.length)
+    }
+    return Response.json(rows)
+   }
    if(u.pathname===db+':batchGet'){
     const b=JSON.parse(opt.body),prefix=db.slice(4)+'/',scoped=db.slice(4)+root+'/'
     if(!Array.isArray(b.documents)||!b.documents.length)throw Error('missing documents')

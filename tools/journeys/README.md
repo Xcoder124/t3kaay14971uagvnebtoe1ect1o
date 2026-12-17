@@ -1,4 +1,4 @@
-# CB-004 and CB-005 integration runs
+# CB-004 through CB-006 integration runs
 
 The application routes execute in Hono on Node 24. The isolation adapter sends Firestore and RTDB requests to live test Firebase under a random cost_trials/<id> path. The runner creates a six-voter synthetic fixture with one candidate. Only that fixture has voting open. No deployed election configuration, existing accounts or real ballots are used. The fixture stores remain after the run and consume quota. Ephemeral signing and wrapping keys are discarded when the process exits.
 
@@ -9,9 +9,9 @@ The harness uses the official Turnstile test secret, local rate-limit fallback a
 From the repository root, with Hono installed, use the following offline checks.
 
     node --test tools/journeys/*.test.mjs
-    node tools/journeys/summarize.mjs tools/journeys/CB-00{4,5}.json
+    node tools/journeys/summarize.mjs tools/journeys/CB-00{4,5,6}.json
 
-For a new authorized live Firebase trial set GOOGLE_APPLICATION_CREDENTIALS to the test service account file outside the repository. Each invocation creates independent persistent records. Use new filenames and separate time windows. Substitute CB-005 for the second run.
+For a new authorized live Firebase trial set GOOGLE_APPLICATION_CREDENTIALS to the test service account file outside the repository. Each invocation creates independent persistent records. Use new filenames and separate time windows. Substitute CB-005 or CB-006 for the other suites. CB-006 uses a local synthetic administrator and a 30-second deadline. Slow setup can invalidate the trial.
 
     node tools/journeys/run.mjs CB-004 trial.json > trial.log
     node tools/journeys/collect.mjs trial.json trial.log checked.json
@@ -47,3 +47,9 @@ Google Monitoring returned HTTP 403. Provider totals cannot be attributed from t
     node tools/journeys/budget.mjs '{"journeys":250}'
 
 The sample projects 4,850 reads, 1,500 writes and 2,250 RTDB requests. Use disjoint blocks only. EX-05 and EX-06 already include the initial submission. EX-10 already includes logout. Adding them to the same full journey would double-count steps. Each exception has only one successful observation. These figures are provisional and exclude QR optical scanning, key provisioning, synthetic setup, independent verification and unrelated users.
+
+## Scheduled closure and qualification
+
+[Final validation decision](FINALIZATION.md) · [Provisional dataset](baseline.json)
+
+Regenerate with `node tools/journeys/baseline.mjs`. The decision is a fixed hold for this evidence revision. A new qualification review is required to change it.
