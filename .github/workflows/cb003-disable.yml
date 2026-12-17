@@ -1,0 +1,26 @@
+name: CB-003 test Worker restoration
+on:
+  push:
+    branches: [development/cost-01-benchmark-runner]
+    paths: [.github/workflows/cb003-disable.yml]
+permissions:
+  contents: read
+concurrency: cb003-stage
+jobs:
+  stage:
+    if: github.run_attempt == 1 && github.event.head_commit.message == 'Restore test Worker after CB-003 verification' 
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: live
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node live/tools/live-cb003/disable.mjs
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_WORKER_NAME: ${{ vars.CF_WORKER_NAME }}
