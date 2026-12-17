@@ -27,3 +27,9 @@ A stopped or interrupted run is incomplete. An intent is saved in local browser 
 ## Offline checks
 
 Run node --test tests/live-cb003.test.mjs tests/cost-telemetry.test.mjs. The browser contract tests use Playwright and Chromium with intercepted requests. Run node tools/live-cb003/browser.cjs after installing them, optionally setting CHROME_PATH to the Chromium executable. The GitHub offline workflow never calls the live routes.
+
+## Empty test session rollover
+
+Run from the repository root with Node 24 and GOOGLE_APPLICATION_CREDENTIALS pointing to the authorized test project's service account file outside the repository. Keep the test system idle. Run `node tools/live-cb003/rollover.mjs OLD_ID EXPECTED_ROSTER_COUNT` for a read-only preview. Only for an approved rollover, append `--commit-empty-test` with the same original ID and count. This creates a new SETUP election with voting and mock mode off, archives the old setup and dashboard, resets wizard progress and records the service account in the audit log. It does not approve or publish results. Only use on closed unpublished test elections with no ballots and no active sessions. The RTDB session check is separate from the Firestore transaction.
+
+If interrupted, check settings/electionStatus and election_baseline_archives/OLD_ID before any retry. If a successor exists, verify it and reconcile the RTDB projection through the application. Never retry with the successor ID. Use the Super Admin practice control for mock mode, then verify voting remains off.
