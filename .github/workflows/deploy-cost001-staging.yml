@@ -1,0 +1,82 @@
+name: Deploy COST-001 Staging Backend
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Deployment operation"
+        required: true
+        default: "validate"
+        type: choice
+        options:
+          - validate
+          - deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cost001-staging-deployment
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify staging deployment target
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CONFIG="wrangler.staging.toml"
+
+          test -f "$CONFIG"
+
+          grep -Eq '^name = "e-boto-cost001-staging-api"$' "$CONFIG"
+          grep -Eq '^crons = \[\]$' "$CONFIG"
+
+          echo "Staging target verified."
+          echo "Scheduled jobs disabled."
+          echo "Revision: $GITHUB_SHA"
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Validate Worker bundle
+        run: |
+          npx wrangler deploy \
+            --config wrangler.staging.toml \
+            --dry-run \
+            --outdir dist-staging
+
+      - name: Deploy dedicated staging Worker
+        if: inputs.operation == 'deploy'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          npx wrangler deploy \
+            --config wrangler.staging.toml \
+            --name e-boto-cost001-staging-api
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          echo "## COST-001 Staging" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Revision: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Operation: ${{ inputs.operation }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Target: e-boto-cost001-staging-api" >> "$GITHUB_STEP_SUMMARY"
