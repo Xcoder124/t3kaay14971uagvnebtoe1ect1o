@@ -1,0 +1,74 @@
+# E-Boto COST-001 Hosted Staging
+# Dedicated deployment target
+
+name = "e-boto-cost001-staging-api"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = true
+preview_urls = false
+keep_vars = true
+
+# Isolated KV
+[[kv_namespaces]]
+binding = "EBOTO_CACHE"
+id = "4e15d76718eb480baf4b37acd029e1af"
+
+# Isolated backup storage
+[[r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "eboto-cost001-staging-backups"
+
+# Authentication state
+[[durable_objects.bindings]]
+name = "AUTH_STATE"
+class_name = "AuthState"
+
+[[migrations]]
+tag = "auth-state-v1"
+new_sqlite_classes = ["AuthState"]
+
+# Scheduled jobs disabled until isolation verification
+[triggers]
+crons = []
+
+# Observability
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
+persist = true
+
+[observability.issues]
+enabled = true
+
+# Non-sensitive runtime configuration
+[vars]
+STAGING_PURPOSE = "COST-001"
+NODE_ENV = "production"
+
+ALLOW_DESTRUCTIVE_RESTORE = "false"
+PUBLIC_LIVE_RESULTS = "false"
+AI_ADD_VOTERS_WHILE_LIVE = "false"
+ADMIN_TOKEN_IN_BODY = "false"
+TRUST_CF_HEADERS = "false"
+
+AUTH_STATE_BACKEND = "rtdb"
+AUTH_ATOMIC_STATE = "true"
+AUTH_ATOMIC_PARALLEL_LOCK = "true"
+AUTH_PARALLEL_LOCK = "false"
+AUTH_LATENCY_ENABLED = "true"
+AUTH_ASSISTED_PARALLEL = "false"
+
+FIREBASE_PROJECT_ID = "e-boto-tcihs-630f1"
+
+API_PUBLIC_URL = "https://e-boto-cost001-staging-api.adeeltorrescarandang.workers.dev/"
+ALLOWED_ORIGINS = "https://e-boto-cost001-staging.pages.dev"
+ADMIN_SITE_URL = "https://e-boto-cost001-staging.pages.dev/admin"
+VOTER_SITE_URL = "https://e-boto-cost001-staging.pages.dev/vote"
