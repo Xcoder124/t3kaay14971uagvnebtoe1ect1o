@@ -3,7 +3,6 @@ import {pathToFileURL} from 'node:url'
 import {enabled} from '../../src/lib/cb003.js'
 import {buildBaselineCommit,loadBaselineSnapshot,newElectionId} from '../../src/lib/election-baseline.js'
 import {firestoreCommit,firestoreDocName,firestoreGet,rtdbGet} from '../../src/lib/firebase.js'
-import {repairLifecycleProjection} from '../../src/routes/settings.js'
 
 function check(ok,code){if(!ok)throw Object.assign(new Error(code),{reason:code})}
 export function planEmptyTest(env,s,sessions,total,actor){
@@ -36,6 +35,7 @@ async function main(){
   const p=planEmptyTest(env,s,sessions,Number(count),k.client_email)
   console.log({registered:p.registered,ballots:p.previousBallots,operations:p.writes.length})
   if(!flag)return
+  const {repairLifecycleProjection}=await import("../../src/routes/settings.js")
   console.log('Planned successor',p.nextId)
   await firestoreCommit(env,p.writes)
   const n=await loadBaselineSnapshot(env,p.nextId)
