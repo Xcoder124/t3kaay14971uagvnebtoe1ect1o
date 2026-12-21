@@ -1,4 +1,11 @@
-// PAY-002: one-time institutional orders, deliberately restricted to Paddle SANDBOX.
+// PAY-002 / PAY-004: one-time institutional orders, deliberately restricted to Paddle SANDBOX.
+import {
+  computeDisplayPreviewTotals,
+  isPaddleSupportedCurrency,
+  resolveOrderDisplay,
+  resolveOrderPayment
+} from './payment-currency.js';
+
 const PLANS = Object.freeze([
   { id: 0, code: 'free', name: 'Free', maxVoters: 50, maxRegisteredVoters: 50 },
   { id: 1, code: 'essential', name: 'Essential', maxVoters: 1000, maxRegisteredVoters: 1000 },
@@ -91,30 +98,30 @@ export async function paddleSandboxRequest(env, path, options = {}) {
     stage = 'response_validation';
 
     if (!response.ok || !result?.data) {
-  const safeIdentifier = value =>
-    typeof value === 'string' &&
-    /^[a-zA-Z0-9_.\[\]-]{1,120}$/.test(value)
-      ? value
-      : null;
+      const safeIdentifier = value =>
+        typeof value === 'string' &&
+        /^[a-zA-Z0-9_.\[\]-]{1,120}$/.test(value)
+          ? value
+          : null;
 
-  const providerError = result?.error;
+      const providerError = result?.error;
 
-  console.error('[PADDLE_API_REJECTION]', JSON.stringify({
-    status: response.status,
-    type: safeIdentifier(providerError?.type),
-    code: safeIdentifier(providerError?.code),
-    requestId: safeIdentifier(result?.meta?.request_id),
-    fields: Array.isArray(providerError?.errors)
-      ? providerError.errors.slice(0, 20).map(item => ({
-          field: safeIdentifier(item?.field)
-        }))
-      : []
-  }));
+      console.error('[PADDLE_API_REJECTION]', JSON.stringify({
+        status: response.status,
+        type: safeIdentifier(providerError?.type),
+        code: safeIdentifier(providerError?.code),
+        requestId: safeIdentifier(result?.meta?.request_id),
+        fields: Array.isArray(providerError?.errors)
+          ? providerError.errors.slice(0, 20).map(item => ({
+              field: safeIdentifier(item?.field)
+            }))
+          : []
+      }));
 
-  const error = new Error('PADDLE_UPSTREAM_UNAVAILABLE');
-  error.status = response.status;
-  throw error;
-}
+      const error = new Error('PADDLE_UPSTREAM_UNAVAILABLE');
+      error.status = response.status;
+      throw error;
+    }
 
     return result.data;
 
@@ -136,17 +143,22 @@ export async function paddleSandboxRequest(env, path, options = {}) {
 export function transactionMatchesOrder(tx, order) {
   const meta = tx?.custom_data;
   const items = tx?.items;
+  let payment = null;
+  if (order?.price?.version) {
+    try { payment = resolveOrderPayment(order); } catch { return false; }
+  }
   return Boolean(tx && /^txn_[a-z0-9]{26}$/.test(tx.id || '') &&
     meta?.eboto_order_id === order.id && meta?.eboto_uid === order.uid &&
     meta?.eboto_plan === order.plan.code && meta?.eboto_environment === 'sandbox' &&
     tx.collection_mode === 'automatic' && Array.isArray(items) && items.length === 1 &&
     items[0].quantity === 1 && (order.price.version ?
-      tx.currency_code === order.price.currency &&
+      Boolean(payment) &&
+      tx.currency_code === payment.currency &&
       items[0].price?.product_id === order.price.productId &&
       items[0].price?.billing_cycle === null &&
       items[0].price?.quantity?.minimum === 1 && items[0].price?.quantity?.maximum === 1 &&
-      items[0].price?.unit_price?.currency_code === order.price.currency &&
-      items[0].price?.unit_price?.amount === String(order.price.amountMinor)
+      items[0].price?.unit_price?.currency_code === payment.currency &&
+      items[0].price?.unit_price?.amount === String(payment.amountMinor)
       : items[0].price?.id === order.price.priceId));
   // Catalog price IDs remain stable even when Paddle localizes checkout currency.
 }
@@ -169,11 +181,33 @@ export async function verifyPaddleSignature(raw, header, secret, nowMs = Date.no
   });
 }
 export function publicOrder(order) {
+  let display = null;
+  let payment = null;
+  try { display = resolveOrderDisplay(order); } catch { display = null; }
+  try { payment = resolveOrderPayment(order); } catch { payment = null; }
   return {
-    id: order.id, plan: {id:order.plan.id,code:order.plan.code,name:order.plan.name,maxVoters:order.plan.maxVoters,maxRegisteredVoters:order.plan.maxVoters}, quantity:1, preview:order.preview||null, expiresAt:order.expiresAt||null, organizationName: order.organizationName,
-    status: order.status, price: order.price, transactionId: order.transactionId || null,
-    createdAtMs: order.createdAtMs, updatedAtMs: order.updatedAtMs,
-    environment: 'sandbox', paymentVerified: order.status === 'paid',
+    id: order.id,
+    plan: {
+      id: order.plan.id,
+      code: order.plan.code,
+      name: order.plan.name,
+      maxVoters: order.plan.maxVoters,
+      maxRegisteredVoters: order.plan.maxVoters
+    },
+    quantity: 1,
+    preview: order.preview || null,
+    expiresAt: order.expiresAt || null,
+    organizationName: order.organizationName,
+    status: order.status,
+    price: order.price,
+    display,
+    payment,
+    fx: order.fx || order.price?.fx || null,
+    transactionId: order.transactionId || null,
+    createdAtMs: order.createdAtMs,
+    updatedAtMs: order.updatedAtMs,
+    environment: 'sandbox',
+    paymentVerified: order.status === 'paid',
     // These are only sandbox receipts; never claim legal invoice issuance.
     sandbox: true
   };
@@ -182,22 +216,85 @@ export function errorResponse(c, code, status = 400) {
   return c.json({ error: code.replaceAll('_', ' ').toLowerCase(), code }, status);
 }
 
-export function productIdFor(env,plan){
- let ids;try{ids=JSON.parse(env.PADDLE_SANDBOX_PRODUCT_IDS||'{}')}catch{throw Error('BILLING_PRODUCT_CONFIG_INVALID')}
- const id=ids?.[plan.code];if(!/^pro_[a-z0-9]{26}$/.test(id||''))throw Error('BILLING_PRODUCT_CONFIG_INVALID');return id;
+export function productIdFor(env, plan) {
+  let ids; try { ids = JSON.parse(env.PADDLE_SANDBOX_PRODUCT_IDS || '{}'); } catch { throw Error('BILLING_PRODUCT_CONFIG_INVALID'); }
+  const id = ids?.[plan.code]; if (!/^pro_[a-z0-9]{26}$/.test(id || '')) throw Error('BILLING_PRODUCT_CONFIG_INVALID'); return id;
 }
-export function regionalItem(plan,price){
- return {quantity:1,price:{product_id:price.productId,description:'E-Boto '+plan.name+' (one election)',name:'E-Boto '+plan.name,billing_cycle:null,tax_mode:'internal',unit_price:{amount:String(price.amountMinor),currency_code:price.currency},quantity:{minimum:1,maximum:1}}};
+
+/**
+ * Builds the non-catalog Paddle line item strictly using the validated Paddle-supported
+ * payment currency and payment minor-unit amount (never an unsupported regional currency like PHP).
+ */
+export function regionalItem(plan, price) {
+  const payment = resolveOrderPayment({ price });
+  if (!isPaddleSupportedCurrency(payment.currency)) {
+    throw new Error('BILLING_UNSUPPORTED_PAYMENT_CURRENCY');
+  }
+  return {
+    quantity: 1,
+    price: {
+      product_id: price.productId,
+      description: 'E-Boto ' + plan.name + ' (one election)',
+      name: 'E-Boto ' + plan.name,
+      billing_cycle: null,
+      tax_mode: 'internal',
+      unit_price: {
+        amount: String(payment.amountMinor),
+        currency_code: payment.currency
+      },
+      quantity: { minimum: 1, maximum: 1 }
+    }
+  };
 }
-export function previewTotals(tx,price){
- const totals=tx?.details?.totals;
- const read=k=>{const n=totals?.[k];if(typeof n!=='string'||!/^\d+$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error('BILLING_PRICE_MISMATCH');return Number(n)};
- const result={subtotalMinor:read('subtotal'),taxMinor:read('tax'),totalMinor:read('total')};
- if((totals.currency_code||tx.currency_code)!==price.currency||result.totalMinor!==price.amountMinor||result.subtotalMinor+result.taxMinor!==result.totalMinor||read('discount')!==0)throw Error('BILLING_PRICE_MISMATCH');
- return result;
+
+/**
+ * Validates Paddle preview/transaction totals strictly against the quoted payment currency
+ * and exact payment minor-unit amount, then derives a reconciled regional display breakdown
+ * so display.subtotalMinor + display.taxMinor === display.totalMinor without double-taxing.
+ */
+export function previewTotals(tx, price) {
+  const payment = resolveOrderPayment({ price });
+  const totals = tx?.details?.totals;
+  const read = k => {
+    const n = totals?.[k];
+    if (typeof n !== 'string' || !/^\d+$/.test(n) || !Number.isSafeInteger(Number(n))) {
+      throw Error('BILLING_PRICE_MISMATCH');
+    }
+    return Number(n);
+  };
+  const paymentTotals = {
+    currency: payment.currency,
+    subtotalMinor: read('subtotal'),
+    taxMinor: read('tax'),
+    totalMinor: read('total')
+  };
+  if (
+    (totals.currency_code || tx.currency_code) !== payment.currency ||
+    paymentTotals.totalMinor !== payment.amountMinor ||
+    paymentTotals.subtotalMinor + paymentTotals.taxMinor !== paymentTotals.totalMinor ||
+    read('discount') !== 0
+  ) {
+    throw Error('BILLING_PRICE_MISMATCH');
+  }
+  const displayTotals = computeDisplayPreviewTotals(paymentTotals, price);
+  return {
+    // Legacy top-level fields remain aligned with Paddle payment totals
+    currency: paymentTotals.currency,
+    subtotalMinor: paymentTotals.subtotalMinor,
+    taxMinor: paymentTotals.taxMinor,
+    totalMinor: paymentTotals.totalMinor,
+    payment: paymentTotals,
+    display: displayTotals
+  };
 }
-export function completedMatches(tx,order){
- if(tx.status!=='completed'||!transactionMatchesOrder(tx,order))return false;
- if(!order.price.version)return true; // legacy webhook compatibility only
- try{previewTotals(tx,order.price);return tx.details.totals.balance==='0'&&tx.details.totals.credit==='0'}catch{return false}
+
+export function completedMatches(tx, order) {
+  if (tx.status !== 'completed' || !transactionMatchesOrder(tx, order)) return false;
+  if (!order.price.version) return true; // legacy webhook compatibility only
+  try {
+    previewTotals(tx, order.price);
+    return tx.details.totals.balance === '0' && tx.details.totals.credit === '0';
+  } catch {
+    return false;
+  }
 }
