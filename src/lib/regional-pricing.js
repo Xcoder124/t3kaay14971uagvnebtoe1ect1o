@@ -2,7 +2,7 @@
 // Preserves MATH-01..MATH-06 (IMF PPPEX + FX-normalized PLI, sqrt moderation, [1,3] bounds, retailRound).
 import { DEFAULT_FALLBACK_PAYMENT_CURRENCY, isPaddleSupportedCurrency } from './payment-currency.js';
 
-export const PRICING_VERSION = 'pay003-guide-v1';
+export const PRICING_VERSION = 'pay003-guide-v2';
 const PPP_CACHE_TTL_MS = 30 * 86400000;      // 30 days (matches pr.html — IMF PPPEX is annual)
 const PPP_STALE_MAX_AGE_MS = 180 * 86400000; // 180 days stale grace (matches pr.html)
 const FX_CACHE_TTL_MS = 86400000;            // 24 hours
@@ -38,7 +38,7 @@ export function parseSdmx(json){
  for(const [seriesKey,seriesObj] of Object.entries(series)){
   const indices=seriesKey.split(':').map(Number);
   const dims={};
-  seriesDims.forEach((dim,i)=>{const v=dim.values[indices[i]];dims[dim.id]=typeof v==='string'?v:v?.id;});
+  seriesDims.forEach((dim,i)=>{const v=dim.values[indices[i]];dims[dim.id]=typeof v==='string'?v:(v?.id??v?.value);});
   if(dims.INDICATOR!=='PPPEX')continue;
   if(dims.FREQ&&dims.FREQ!=='A')continue;
   const country=dims.COUNTRY||dims.REF_AREA;
@@ -48,7 +48,7 @@ export function parseSdmx(json){
   if(!observations)continue;
   for(const [obsKey,obsVal] of Object.entries(observations)){
    const tv=timeDim.values[Number(obsKey)];
-   const year=typeof tv==='string'?tv:tv?.id;
+   const year=typeof tv==='string'?tv:(tv?.id??tv?.value);
    if(!year||!/^\d{4}$/.test(year))continue;
    const raw=Array.isArray(obsVal)?obsVal[0]:obsVal;
    const num=typeof raw==='string'?Number(raw):raw;
@@ -253,7 +253,7 @@ export async function loadRegionalPrice(planId,country,options={}){
  let ppp=null,pppSourceUrl=null,pppErrorCode=null;
  for(const url of pppUrls){
   try{
-   const raw=await data(url,PPP_CACHE_TTL_MS,PPP_STALE_MAX_AGE_MS,d=>normalizePppPayload(d)!==null,url.includes('/sdmx/')?9000:10000);
+   const raw=await data(url,PPP_CACHE_TTL_MS,PPP_STALE_MAX_AGE_MS,d=>normalizePppPayload(d)!==null,url.includes('/sdmx/')?9000:13000);
    ppp=normalizePppPayload(raw);
    if(ppp){pppSourceUrl=url;pppErrorCode=null;break;}
    console.warn('[REGIONAL_PRICING_PPP_EMPTY]',JSON.stringify({url,country}));
@@ -264,6 +264,8 @@ export async function loadRegionalPrice(planId,country,options={}){
  }
  if(!ppp){
   console.warn('[PRICING_PPP_FALLBACK]',JSON.stringify({country,currency,pppErrorCode,attemptedCount:pppUrls.length}));
+  // Never quote a paid plan at raw FX just because the PPP fetch failed.
+  if(planId>0)throw Error('BILLING_PPP_UNAVAILABLE');
  }
  return regionalPrice(planId,country,fx,ppp,Date.now(),targetCurrency,{pppSourceUrl,pppErrorCode});
 }
