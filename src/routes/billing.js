@@ -127,7 +127,7 @@ export async function quote(env, planId, country, deps = {}) {
     if (!plan) throw Error('BILLING_PLAN_INVALID');
 
     stage = 'regional_pricing';
-    const rawPrice = await regionalPriceLoader(planId, country);
+    const rawPrice = await regionalPriceLoader(planId, country, { env, origin: deps.origin || null });
 
     if (plan.id === 0) {
       const freePrice = buildDualCurrencyPrice(rawPrice, { nowMs });
@@ -277,7 +277,8 @@ export function registerBillingRoutes(app) {
     try {
       const input = c.req.query('planId'); const id = /^[0-4]$/.test(input || '') ? Number(input) : NaN;
       if (!Number.isInteger(id)) return errorResponse(c, 'BILLING_PLAN_INVALID');
-      const result = await quote(c.env, id, c.req.query('country') || 'PH');
+      const origin = (() => { try { return new URL(c.req.url).origin; } catch { return null; } })();
+      const result = await quote(c.env, id, c.req.query('country') || 'PH', { origin });
       const quoteId = crypto.randomUUID().replaceAll('-', '');
       const expiresAt = new Date(ts() + 15 * 60 * 1000).toISOString();
       const record = { ...result, uid: c.get('billingCustomer').uid, expiresAt, environment: 'sandbox', consumed: false };

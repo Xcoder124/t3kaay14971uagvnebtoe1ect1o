@@ -3,6 +3,11 @@
 import { DEFAULT_FALLBACK_PAYMENT_CURRENCY, isPaddleSupportedCurrency } from './payment-currency.js';
 
 export const PRICING_VERSION = 'pay003-guide-v1';
+const PPP_CACHE_TTL_MS = 30 * 86400000;      // 30 days (matches pr.html — IMF PPPEX is annual)
+const PPP_STALE_MAX_AGE_MS = 180 * 86400000; // 180 days stale grace (matches pr.html)
+const FX_CACHE_TTL_MS = 86400000;            // 24 hours
+const FX_STALE_MAX_AGE_MS = 7 * 86400000;    // 7 days
+
 const markets = {"AC": "SHP", "AD": "EUR", "AE": "AED", "AF": "AFN", "AG": "XCD", "AI": "XCD", "AL": "ALL", "AM": "AMD", "AO": "AOA", "AR": "ARS", "AS": "USD", "AT": "EUR", "AU": "AUD", "AW": "AWG", "AX": "EUR", "AZ": "AZN", "BA": "BAM", "BB": "BBD", "BD": "BDT", "BE": "EUR", "BF": "XOF", "BG": "BGN", "BH": "BHD", "BI": "BIF", "BJ": "XOF", "BL": "EUR", "BM": "BMD", "BN": "BND", "BO": "BOB", "BQ": "USD", "BR": "BRL", "BS": "BSD", "BT": "INR", "BV": "NOK", "BW": "BWP", "BY": "BYN", "BZ": "BZD", "CA": "CAD", "CC": "AUD", "CD": "CDF", "CF": "XAF", "CG": "XAF", "CH": "CHF", "CI": "XOF", "CK": "NZD", "CL": "CLP", "CM": "XAF", "CN": "CNY", "CO": "COP", "CR": "CRC", "CU": "CUP", "CV": "CVE", "CW": "XCG", "CX": "AUD", "CY": "EUR", "CZ": "CZK", "DE": "EUR", "DG": "USD", "DJ": "DJF", "DK": "DKK", "DM": "XCD", "DO": "DOP", "DZ": "DZD", "EA": "EUR", "EC": "USD", "EE": "EUR", "EG": "EGP", "EH": "MAD", "ER": "ERN", "ES": "EUR", "ET": "ETB", "EU": "EUR", "FI": "EUR", "FJ": "FJD", "FK": "FKP", "FM": "USD", "FO": "DKK", "FR": "EUR", "GA": "XAF", "GB": "GBP", "GD": "XCD", "GE": "GEL", "GF": "EUR", "GG": "GBP", "GH": "GHS", "GI": "GIP", "GL": "DKK", "GM": "GMD", "GN": "GNF", "GP": "EUR", "GQ": "XAF", "GR": "EUR", "GS": "GBP", "GT": "GTQ", "GU": "USD", "GW": "XOF", "GY": "GYD", "HK": "HKD", "HM": "AUD", "HN": "HNL", "HR": "EUR", "HT": "HTG", "HU": "HUF", "IC": "EUR", "ID": "IDR", "IE": "EUR", "IL": "ILS", "IM": "GBP", "IN": "INR", "IO": "USD", "IQ": "IQD", "IR": "IRR", "IS": "ISK", "IT": "EUR", "JE": "GBP", "JM": "JMD", "JO": "JOD", "JP": "JPY", "KE": "KES", "KG": "KGS", "KH": "KHR", "KI": "AUD", "KM": "KMF", "KN": "XCD", "KP": "KPW", "KR": "KRW", "KW": "KWD", "KY": "KYD", "KZ": "KZT", "LA": "LAK", "LB": "LBP", "LC": "XCD", "LI": "CHF", "LK": "LKR", "LR": "LRD", "LS": "ZAR", "LT": "EUR", "LU": "EUR", "LV": "EUR", "LY": "LYD", "MA": "MAD", "MC": "EUR", "MD": "MDL", "ME": "EUR", "MF": "EUR", "MG": "MGA", "MH": "USD", "MK": "MKD", "ML": "XOF", "MM": "MMK", "MN": "MNT", "MO": "MOP", "MP": "USD", "MQ": "EUR", "MR": "MRU", "MS": "XCD", "MT": "EUR", "MU": "MUR", "MV": "MVR", "MW": "MWK", "MX": "MXN", "MY": "MYR", "MZ": "MZN", "NA": "ZAR", "NC": "XPF", "NE": "XOF", "NF": "AUD", "NG": "NGN", "NI": "NIO", "NL": "EUR", "NO": "NOK", "NP": "NPR", "NR": "AUD", "NU": "NZD", "NZ": "NZD", "OM": "OMR", "PA": "PAB", "PE": "PEN", "PF": "XPF", "PG": "PGK", "PH": "PHP", "PK": "PKR", "PL": "PLN", "PM": "EUR", "PN": "NZD", "PR": "USD", "PS": "ILS", "PT": "EUR", "PW": "USD", "PY": "PYG", "QA": "QAR", "RE": "EUR", "RO": "RON", "RS": "RSD", "RU": "RUB", "RW": "RWF", "SA": "SAR", "SB": "SBD", "SC": "SCR", "SD": "SDG", "SE": "SEK", "SG": "SGD", "SH": "SHP", "SI": "EUR", "SJ": "NOK", "SK": "EUR", "SL": "SLE", "SM": "EUR", "SN": "XOF", "SO": "SOS", "SR": "SRD", "SS": "SSP", "ST": "STN", "SV": "USD", "SX": "XCG", "SY": "SYP", "SZ": "SZL", "TA": "GBP", "TC": "USD", "TD": "XAF", "TF": "EUR", "TG": "XOF", "TH": "THB", "TJ": "TJS", "TK": "NZD", "TL": "USD", "TM": "TMT", "TN": "TND", "TO": "TOP", "TR": "TRY", "TT": "TTD", "TV": "AUD", "TW": "TWD", "TZ": "TZS", "UA": "UAH", "UG": "UGX", "UM": "USD", "US": "USD", "UY": "UYU", "UZ": "UZS", "VA": "EUR", "VC": "XCD", "VE": "VES", "VG": "USD", "VI": "USD", "VN": "VND", "VU": "VUV", "WF": "XPF", "WS": "WST", "XK": "EUR", "YE": "YER", "YT": "EUR", "ZA": "ZAR", "ZM": "ZMW", "ZW": "USD"};
 const iso3 = {"AW":"ABW","AF":"AFG","AO":"AGO","AI":"AIA","AX":"ALA","AL":"ALB","AD":"AND","AE":"ARE","AR":"ARG","AM":"ARM","AS":"ASM","AQ":"ATA","TF":"ATF","AG":"ATG","AU":"AUS","AT":"AUT","AZ":"AZE","BI":"BDI","BE":"BEL","BJ":"BEN","BQ":"BES","BF":"BFA","BD":"BGD","BG":"BGR","BH":"BHR","BS":"BHS","BA":"BIH","BL":"BLM","BY":"BLR","BZ":"BLZ","BM":"BMU","BO":"BOL","BR":"BRA","BB":"BRB","BN":"BRN","BT":"BTN","BV":"BVT","BW":"BWA","CF":"CAF","CA":"CAN","CC":"CCK","CH":"CHE","CL":"CHL","CN":"CHN","CI":"CIV","CM":"CMR","CD":"COD","CG":"COG","CK":"COK","CO":"COL","KM":"COM","CV":"CPV","CR":"CRI","CU":"CUB","CW":"CUW","CX":"CXR","KY":"CYM","CY":"CYP","CZ":"CZE","DE":"DEU","DJ":"DJI","DM":"DMA","DK":"DNK","DO":"DOM","DZ":"DZA","EC":"ECU","EG":"EGY","ER":"ERI","EH":"ESH","ES":"ESP","EE":"EST","ET":"ETH","FI":"FIN","FJ":"FJI","FK":"FLK","FR":"FRA","FO":"FRO","FM":"FSM","GA":"GAB","GB":"GBR","GE":"GEO","GG":"GGY","GH":"GHA","GI":"GIB","GN":"GIN","GP":"GLP","GM":"GMB","GW":"GNB","GQ":"GNQ","GR":"GRC","GD":"GRD","GL":"GRL","GT":"GTM","GF":"GUF","GU":"GUM","GY":"GUY","HK":"HKG","HM":"HMD","HN":"HND","HR":"HRV","HT":"HTI","HU":"HUN","ID":"IDN","IM":"IMN","IN":"IND","IO":"IOT","IE":"IRL","IR":"IRN","IQ":"IRQ","IS":"ISL","IL":"ISR","IT":"ITA","JM":"JAM","JE":"JEY","JO":"JOR","JP":"JPN","KZ":"KAZ","KE":"KEN","KG":"KGZ","KH":"KHM","KI":"KIR","KN":"KNA","KR":"KOR","KW":"KWT","LA":"LAO","LB":"LBN","LR":"LBR","LY":"LBY","LC":"LCA","LI":"LIE","LK":"LKA","LS":"LSO","LT":"LTU","LU":"LUX","LV":"LVA","MO":"MAC","MF":"MAF","MA":"MAR","MC":"MCO","MD":"MDA","MG":"MDG","MV":"MDV","MX":"MEX","MH":"MHL","MK":"MKD","ML":"MLI","MT":"MLT","MM":"MMR","ME":"MNE","MN":"MNG","MP":"MNP","MZ":"MOZ","MR":"MRT","MS":"MSR","MQ":"MTQ","MU":"MUS","MW":"MWI","MY":"MYS","YT":"MYT","NA":"NAM","NC":"NCL","NE":"NER","NF":"NFK","NG":"NGA","NI":"NIC","NU":"NIU","NL":"NLD","NO":"NOR","NP":"NPL","NR":"NRU","NZ":"NZL","OM":"OMN","PK":"PAK","PA":"PAN","PN":"PCN","PE":"PER","PH":"PHL","PW":"PLW","PG":"PNG","PL":"POL","PR":"PRI","KP":"PRK","PT":"PRT","PY":"PRY","PS":"PSE","PF":"PYF","QA":"QAT","RE":"REU","RO":"ROU","RU":"RUS","RW":"RWA","SA":"SAU","SD":"SDN","SN":"SEN","SG":"SGP","GS":"SGS","SH":"SHN","SJ":"SJM","SB":"SLB","SL":"SLE","SV":"SLV","SM":"SMR","SO":"SOM","PM":"SPM","RS":"SRB","SS":"SSD","ST":"STP","SR":"SUR","SK":"SVK","SI":"SVN","SE":"SWE","SZ":"SWZ","SX":"SXM","SC":"SYC","SY":"SYR","TC":"TCA","TD":"TCD","TG":"TGO","TH":"THA","TJ":"TJK","TK":"TKL","TM":"TKM","TL":"TLS","TO":"TON","TT":"TTO","TN":"TUN","TR":"TUR","TV":"TUV","TW":"TWN","TZ":"TZA","UG":"UGA","UA":"UKR","UM":"UMI","UY":"URY","US":"USA","UZ":"UZB","VA":"VAT","VC":"VCT","VE":"VEN","VG":"VGB","VI":"VIR","VN":"VNM","VU":"VUT","WF":"WLF","WS":"WSM","YE":"YEM","ZA":"ZAF","ZM":"ZMB","ZW":"ZWE","XK":"UVK"};
 export function retailRound(value) {
@@ -15,6 +20,50 @@ export function retailRound(value) {
 }
 const BASE=[0,249,499,999,1999];
 const positive=v=>typeof v==='number'&&Number.isFinite(v)&&v>0;
+
+// SDMX 3.0 fallback parser (matches pr.html) for when IMF or proxy returns raw SDMX JSON.
+export function parseSdmx(json){
+ const structures=json?.data?.structures||(json?.data?.structure?[json.data.structure]:null);
+ if(!Array.isArray(structures)||!structures.length)return null;
+ const structure=structures[0];
+ const seriesDims=structure?.dimensions?.series;
+ const obsDims=structure?.dimensions?.observation;
+ if(!Array.isArray(seriesDims)||!Array.isArray(obsDims)||!obsDims.length)return null;
+ const timeDim=obsDims[0];
+ const datasets=json?.data?.dataSets;
+ if(!Array.isArray(datasets)||!datasets.length)return null;
+ const series=datasets[0]?.series;
+ if(!series||typeof series!=='object')return null;
+ const out={values:{PPPEX:{}}};
+ for(const [seriesKey,seriesObj] of Object.entries(series)){
+  const indices=seriesKey.split(':').map(Number);
+  const dims={};
+  seriesDims.forEach((dim,i)=>{const v=dim.values[indices[i]];dims[dim.id]=typeof v==='string'?v:v?.id;});
+  if(dims.INDICATOR!=='PPPEX')continue;
+  if(dims.FREQ&&dims.FREQ!=='A')continue;
+  const country=dims.COUNTRY||dims.REF_AREA;
+  if(!country)continue;
+  const bucket=out.values.PPPEX[country]||(out.values.PPPEX[country]={});
+  const observations=seriesObj?.observations;
+  if(!observations)continue;
+  for(const [obsKey,obsVal] of Object.entries(observations)){
+   const tv=timeDim.values[Number(obsKey)];
+   const year=typeof tv==='string'?tv:tv?.id;
+   if(!year||!/^\d{4}$/.test(year))continue;
+   const raw=Array.isArray(obsVal)?obsVal[0]:obsVal;
+   const num=typeof raw==='string'?Number(raw):raw;
+   if(typeof num==='number'&&Number.isFinite(num)&&num>0)bucket[year]=num;
+  }
+ }
+ return Object.keys(out.values.PPPEX).length?out:null;
+}
+
+function normalizePppPayload(payload){
+ if(Object.values(payload?.values?.PPPEX?.PHL||{}).some(positive))return payload;
+ const parsed=parseSdmx(payload);
+ if(parsed&&Object.values(parsed?.values?.PPPEX?.PHL||{}).some(positive))return parsed;
+ return null;
+}
 
 function buildFallbackFx(currency,fx,targetCurrency=DEFAULT_FALLBACK_PAYMENT_CURRENCY){
  if(isPaddleSupportedCurrency(currency)||!fx)return null;
@@ -47,6 +96,8 @@ export function regionalPrice(planId,country,fx,ppp,now=Date.now(),targetCurrenc
  let pliCountry=null,pliPhp=null,ratio=null,unboundedFactor=null;
  let pppStatus='not_applicable';
 
+ const normalizedPpp=normalizePppPayload(ppp);
+
  if(currency!=='PHP'){
   if(fx?.result!=='success'||fx.base_code!=='PHP'||!positive(fx.rates?.[currency])||!Number.isFinite(fx.time_last_update_unix)||Math.abs(now/1000-fx.time_last_update_unix)>7*86400)throw Error('BILLING_FX_UNAVAILABLE');
   rate=fx.rates[currency];
@@ -57,7 +108,7 @@ export function regionalPrice(planId,country,fx,ppp,now=Date.now(),targetCurrenc
    fxUsdToPhp=1/fx.rates.USD;
    fxUsdToCurrency=rate/fx.rates.USD;
   }
-  const series=ppp?.values?.PPPEX,local=series?.[iso3[country]],ph=series?.PHL;
+  const series=normalizedPpp?.values?.PPPEX,local=series?.[iso3[country]],ph=series?.PHL;
   const y=new Date(fx.time_last_update_unix*1000).getUTCFullYear();
   if(local&&ph){
    const common=Object.keys(local).filter(k=>/^\d{4}$/.test(k)&&+k<=y&&+k>=y-3&&positive(local[k])&&positive(ph[k])).sort((a,b)=>+b-+a)[0];
@@ -128,35 +179,82 @@ export function regionalPrice(planId,country,fx,ppp,now=Date.now(),targetCurrenc
   pricingModel:'eboto-ppp-adjusted-v1',
   pppStatus,
   fallbackUsed,
+  ...(meta.pppSourceUrl?{pppSourceUrl:meta.pppSourceUrl}:{}),
   ...(meta.pppErrorCode?{pppErrorCode:meta.pppErrorCode}:{}),
   math,
   ...(paymentFx?{fx:paymentFx}:{})
  };
 }
+
 const cache=new Map();
-async function data(url,ttl,validate){
- const hit=cache.get(url);if(hit&&Date.now()-hit.saved<ttl&&validate(hit.value))return hit.value;
- // Cloudflare Workers throws TypeError on redirect:'error'. Use 'manual' and reject 3xx explicitly.
- const r=await fetch(url,{signal:AbortSignal.timeout(4500),redirect:'manual'});
- if(r.status>=300&&r.status<400){const err=Error('PRICING_PROVIDER_UNEXPECTED_REDIRECT');err.status=r.status;throw err;}
- if(!r.ok)throw Error('PRICING_PROVIDER_UNAVAILABLE');
- const value=await r.json();if(!validate(value))throw Error('PRICING_PROVIDER_INVALID');
- cache.set(url,{saved:Date.now(),value});return value;
+async function data(url,ttl,maxAge,validate,timeoutMs=8000){
+ const hit=cache.get(url);
+ const now=Date.now();
+ if(hit&&now-hit.saved<ttl&&validate(hit.value))return hit.value;
+ try{
+  // Cloudflare Workers throws TypeError on redirect:'error'. Use 'manual' and reject 3xx explicitly.
+  const r=await fetch(url,{
+   headers:{Accept:'application/json'},
+   signal:AbortSignal.timeout(timeoutMs),
+   redirect:'manual'
+  });
+  if(r.status>=300&&r.status<400){const err=Error('PRICING_PROVIDER_UNEXPECTED_REDIRECT');err.status=r.status;throw err;}
+  if(!r.ok){const err=Error('PRICING_PROVIDER_UNAVAILABLE');err.status=r.status;throw err;}
+  const value=await r.json();
+  if(!validate(value))throw Error('PRICING_PROVIDER_INVALID');
+  cache.set(url,{saved:now,value});
+  return value;
+ }catch(err){
+  if(hit&&now-hit.saved<maxAge&&validate(hit.value))return hit.value;
+  throw err;
+ }
 }
+
+function resolvePppCandidateUrls(options={}){
+ const urls=[];
+ const configured=String(options.env?.BILLING_PPP_URL||'').trim();
+ if(configured){
+  try{const u=new URL(configured);if(u.protocol==='https:')urls.push(u.toString());}catch{}
+ }
+ // Prefer same-origin Pages Function proxy (same endpoint pr.html uses successfully).
+ const origin=String(options.origin||'').trim();
+ if(origin){
+  try{const u=new URL('/api/eboto/pricing/ppp',origin);if(u.protocol==='https:')urls.push(u.toString());}catch{}
+ }
+ // Fallback directly to IMF DataMapper API.
+ urls.push('https://www.imf.org/external/datamapper/api/v1/PPPEX');
+ return [...new Set(urls)];
+}
+
 export async function loadRegionalPrice(planId,country,options={}){
  if(!Object.hasOwn(markets,country))throw Error('BILLING_REGION_INVALID');
  const targetCurrency=String(options.targetCurrency||DEFAULT_FALLBACK_PAYMENT_CURRENCY).toUpperCase();
  const currency=markets[country];
  // Free plan (planId 0) never needs live FX conversion.
  if(planId===0&&currency==='PHP')return regionalPrice(planId,country,null,null,Date.now(),targetCurrency);
- const fx=await data('https://open.er-api.com/v6/latest/PHP',86400000,d=>d?.result==='success'&&d.base_code==='PHP'&&Number.isFinite(d.time_last_update_unix)&&Math.abs(Date.now()/1000-d.time_last_update_unix)<=7*86400);
+ const fx=await data(
+  'https://open.er-api.com/v6/latest/PHP',
+  FX_CACHE_TTL_MS,
+  FX_STALE_MAX_AGE_MS,
+  d=>d?.result==='success'&&d.base_code==='PHP'&&Number.isFinite(d.time_last_update_unix)&&Math.abs(Date.now()/1000-d.time_last_update_unix)<=7*86400,
+  6000
+ );
  if(currency==='PHP')return regionalPrice(planId,country,fx,null,Date.now(),targetCurrency);
- let ppp=null,pppErrorCode=null;
- try{
-  ppp=await data('https://www.imf.org/external/datamapper/api/v1/PPPEX',86400000,d=>Object.values(d?.values?.PPPEX?.PHL||{}).some(positive));
- }catch(err){
-  pppErrorCode=/^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message||'')?err.message:'PPP_PROVIDER_UNAVAILABLE';
-  console.warn('[PRICING_PPP_FALLBACK]',JSON.stringify({country,currency,pppErrorCode,upstreamStatus:Number.isInteger(err?.status)?err.status:null}));
+
+ const pppUrls=resolvePppCandidateUrls(options);
+ let ppp=null,pppSourceUrl=null,pppErrorCode=null;
+ for(const url of pppUrls){
+  try{
+   const raw=await data(url,PPP_CACHE_TTL_MS,PPP_STALE_MAX_AGE_MS,d=>normalizePppPayload(d)!==null,8000);
+   ppp=normalizePppPayload(raw);
+   if(ppp){pppSourceUrl=url;pppErrorCode=null;break;}
+  }catch(err){
+   pppErrorCode=/^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message||'')?err.message:'PPP_PROVIDER_UNAVAILABLE';
+   console.warn('[PRICING_PPP_SOURCE_FAILED]',JSON.stringify({country,currency,url,pppErrorCode,upstreamStatus:Number.isInteger(err?.status)?err.status:null}));
+  }
  }
- return regionalPrice(planId,country,fx,ppp,Date.now(),targetCurrency,{pppErrorCode});
+ if(!ppp){
+  console.warn('[PRICING_PPP_FALLBACK]',JSON.stringify({country,currency,pppErrorCode,attemptedCount:pppUrls.length}));
+ }
+ return regionalPrice(planId,country,fx,ppp,Date.now(),targetCurrency,{pppSourceUrl,pppErrorCode});
 }

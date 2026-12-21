@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
 
-import { regionalPrice, retailRound, PRICING_VERSION } from '../src/lib/regional-pricing.js';
+import { regionalPrice, loadRegionalPrice, parseSdmx, retailRound, PRICING_VERSION } from '../src/lib/regional-pricing.js';
 import { buildDualCurrencyPrice } from '../src/lib/payment-currency.js';
 
 // Fixed deterministic timestamp for reproducible offline qualification.
@@ -219,4 +219,78 @@ test('MATH-06: Strict monotonicity across paid tiers and retailRound 5% charm ru
   assert.equal(retailRound(4.4), 4);         // step 10 -> charm 9 is >5% away -> whole 4
   assert.equal(retailRound(10190), 10199);   // step 100 -> charm 10199 (0.09% <= 5%)
   assert.equal(retailRound(100850), 100999); // step 1000 -> charm 100999 (0.15% <= 5%)
+});
+
+test('parseSdmx normalizes IMF SDMX 3.0 JSON and applies PPP multiplier (prevents $14 -> $8 regression)', () => {
+  const sdmx = {
+    data: {
+      structures: [{
+        dimensions: {
+          series: [
+            { id: 'INDICATOR', values: [{ id: 'PPPEX' }] },
+            { id: 'FREQ', values: [{ id: 'A' }] },
+            { id: 'COUNTRY', values: [{ id: 'PHL' }, { id: 'USA' }] }
+          ],
+          observation: [{ id: 'TIME_PERIOD', values: [{ id: '2025' }] }]
+        }
+      }],
+      dataSets: [{
+        series: {
+          '0:0:0': { observations: { '0': ['20.0'] } },
+          '0:0:1': { observations: { '0': ['1.0'] } }
+        }
+      }]
+    }
+  };
+  const parsed = parseSdmx(sdmx);
+  assert.equal(parsed.values.PPPEX.PHL['2025'], 20);
+  assert.equal(parsed.values.PPPEX.USA['2025'], 1);
+
+  const fxNow = {
+    result: 'success',
+    base_code: 'PHP',
+    time_last_update_unix: Math.floor(Date.now() / 1000),
+    rates: { PHP: 1, USD: 0.0169 }
+  };
+  const withSdmx = regionalPrice(2, 'US', fxNow, sdmx, Date.now());
+  assert.equal(withSdmx.source, 'ppp');
+  assert.equal(withSdmx.pppStatus, 'applied');
+  assert.equal(withSdmx.fallbackUsed, false);
+  assert.ok(withSdmx.factor > 1.6);
+  assert.ok(withSdmx.amountMinor >= 1400, `Expected PPP-adjusted >= $14.00, got ${withSdmx.amountMinor}`);
+});
+
+test('loadRegionalPrice prefers same-origin /api/eboto/pricing/ppp proxy and uses it before imf.org', async () => {
+  const origFetch = globalThis.fetch;
+  const calledUrls = [];
+  const freshUnix = Math.floor(Date.now() / 1000);
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    calledUrls.push(s);
+    if (s.includes('open.er-api.com')) {
+      return new Response(JSON.stringify({
+        result: 'success',
+        base_code: 'PHP',
+        time_last_update_unix: freshUnix,
+        rates: { PHP: 1, USD: 0.0169 }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (s === 'https://e-boto.pages.dev/api/eboto/pricing/ppp') {
+      return new Response(JSON.stringify({
+        values: { PPPEX: { PHL: { '2025': 20.0 }, USA: { '2025': 1.0 } } }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(null, { status: 503 });
+  };
+  try {
+    const res = await loadRegionalPrice(2, 'US', { origin: 'https://e-boto.pages.dev' });
+    assert.equal(res.source, 'ppp');
+    assert.equal(res.pppStatus, 'applied');
+    assert.equal(res.fallbackUsed, false);
+    assert.equal(res.pppSourceUrl, 'https://e-boto.pages.dev/api/eboto/pricing/ppp');
+    assert.ok(res.amountMinor >= 1400);
+    assert.equal(calledUrls.includes('https://www.imf.org/external/datamapper/api/v1/PPPEX'), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
