@@ -216,11 +216,15 @@ export async function quote(env, planId, country, deps = {}) {
   }
 }
 
-async function verifyCompleted(env, tx, order) {
+async function verifyCompleted(env, tx, order, options = {}) {
   if (!completedMatches(tx, order)) return false;
   if (!order.price.version) return true;
+  const embeddedCountry = tx?.address?.country_code;
+  if (typeof embeddedCountry === 'string' && /^[A-Z]{2}$/.test(embeddedCountry)) {
+    return embeddedCountry === order.price.country;
+  }
   if (!/^ctm_[a-z0-9]{26}$/.test(tx.customer_id || '') || !/^add_[a-z0-9]{26}$/.test(tx.address_id || '')) return false;
-  const address = await paddleSandboxRequest(env, '/customers/' + tx.customer_id + '/addresses/' + tx.address_id);
+  const address = await paddleSandboxRequest(env, '/customers/' + tx.customer_id + '/addresses/' + tx.address_id, options);
   return address.country_code === order.price.country;
 }
 function entitlementWrite(env, order, now) {
@@ -394,20 +398,46 @@ export function registerBillingRoutes(app) {
   });
 
   app.post('/api/billing/reconcile', customer, guardWrites, async c => {
+    let id;
     try {
-      const body = await jsonLimited(c), id = body?.orderId;
+      const body = await jsonLimited(c);
+      id = body?.orderId;
       if (!/^[a-f0-9]{40}$/.test(id || '')) return errorResponse(c, 'BILLING_ORDER_INVALID');
       const raw = await firestoreGet(c.env, doc(id), { raw: true }), order = decode(raw);
       if (!raw || !assertOwned(order, c.get('billingCustomer'))) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
-      if (!order.price.version || !isPaddleTx(order.transactionId) || !['checkout_ready', 'checkout_pending', 'payment_failed'].includes(order.status)) return c.json({ order: publicOrder(order) });
-      const tx = await paddleSandboxRequest(c.env, '/transactions/' + order.transactionId);
-      if (!await verifyCompleted(c.env, tx, order)) return c.json({ order: publicOrder(order) });
+      if (order.status === 'paid') {
+        const entitlement = await firestoreGet(c.env, entDoc(id));
+        return c.json({ order: publicOrder(order), entitlementActive: entitlement?.state === 'sandbox_paid' });
+      }
+      if (!order.price.version || !isPaddleTx(order.transactionId) || !['checkout_ready', 'checkout_pending', 'payment_failed'].includes(order.status)) {
+        return c.json({ order: publicOrder(order) });
+      }
+      const tx = await paddleSandboxRequest(c.env, `/transactions/${order.transactionId}?include=address`, { timeoutMs: 6000 });
+      const [verified, adjustments] = await Promise.all([
+        verifyCompleted(c.env, tx, order, { timeoutMs: 5000 }),
+        paddleSandboxRequest(c.env, '/adjustments?transaction_id=' + order.transactionId, { timeoutMs: 5000 })
+      ]);
+      if (!verified) return c.json({ order: publicOrder(order) });
       // Refuse to grant on any adjustment; signed refund handling remains authoritative.
-      const adjustments = await paddleSandboxRequest(c.env, '/adjustments?transaction_id=' + order.transactionId);
       if (!Array.isArray(adjustments) || adjustments.length) return c.json({ order: publicOrder(order) });
       const now = ts();
-      await firestoreCommit(c.env, [buildSetWrite(c.env, doc(id), { status: 'paid', updatedAtMs: now }, { currentDocument: { updateTime: raw.updateTime } }), entitlementWrite(c.env, order, now)]);
-      return c.json({ order: publicOrder({ ...order, status: 'paid', updatedAtMs: now }) });
+      try {
+        await firestoreCommit(c.env, [
+          buildSetWrite(c.env, doc(id), { status: 'paid', updatedAtMs: now }, { currentDocument: { updateTime: raw.updateTime } }),
+          entitlementWrite(c.env, order, now)
+        ]);
+        return c.json({ order: publicOrder({ ...order, status: 'paid', updatedAtMs: now }), entitlementActive: true });
+      } catch (commitErr) {
+        // Webhook may have concurrently committed the same order as paid; re-read instead of failing.
+        const [latestOrder, latestEnt] = await Promise.all([
+          firestoreGet(c.env, doc(id)).catch(() => null),
+          firestoreGet(c.env, entDoc(id)).catch(() => null)
+        ]);
+        if (latestOrder && assertOwned(latestOrder, c.get('billingCustomer')) && latestOrder.status === 'paid') {
+          return c.json({ order: publicOrder(latestOrder), entitlementActive: latestEnt?.state === 'sandbox_paid' });
+        }
+        throw commitErr;
+      }
     } catch (err) { return respondErr(c, err); }
   });
 
@@ -417,6 +447,10 @@ export function registerBillingRoutes(app) {
     try {
       const order = await firestoreGet(c.env, doc(id));
       if (!assertOwned(order, c.get('billingCustomer'))) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      if (order.status === 'paid') {
+        const entitlement = await firestoreGet(c.env, entDoc(id));
+        return c.json({ order: publicOrder(order), entitlementActive: entitlement?.state === 'sandbox_paid' });
+      }
       return c.json({ order: publicOrder(order) });
     } catch (err) { return respondErr(c, err); }
   });
@@ -451,15 +485,25 @@ export function registerBillingRoutes(app) {
     if (!/^evt_[a-z0-9]{26}$/.test(eventId) || !eventType) return errorResponse(c, 'BILLING_WEBHOOK_INVALID');
     // Ignore unrelated events, but still record them? Avoid writes for unrelated event volume.
     if (!['transaction.completed', 'transaction.canceled', 'transaction.past_due', 'adjustment.updated'].includes(eventType)) return c.json({ ok: true, ignored: true });
+    let webhookStage = 'prefetch';
     try {
-      if (await firestoreGet(c.env, eventDoc(eventId))) return c.json({ ok: true, duplicate: true });
       const eventTxId = eventType.startsWith('adjustment.') ? event?.data?.transaction_id : event?.data?.id;
       if (!isPaddleTx(eventTxId)) return errorResponse(c, 'BILLING_WEBHOOK_INVALID');
-      // Verify provider truth rather than trusting webhook's custom_data or browser-provided tx ID.
-      const tx = await paddleSandboxRequest(c.env, `/transactions/${eventTxId}`);
+      // Use webhook custom_data only as a prefetch hint; always validate against Paddle's authoritative tx.
+      const hintOrderId = event?.data?.custom_data?.eboto_order_id;
+      const hasHintOrder = /^[a-f0-9]{40}$/.test(String(hintOrderId || ''));
+      const [existingEvent, tx, hintedOrderRaw] = await Promise.all([
+        firestoreGet(c.env, eventDoc(eventId)),
+        paddleSandboxRequest(c.env, `/transactions/${eventTxId}?include=address`, { timeoutMs: 4500 }),
+        hasHintOrder ? firestoreGet(c.env, doc(hintOrderId), { raw: true }) : Promise.resolve(null)
+      ]);
+      if (existingEvent) return c.json({ ok: true, duplicate: true });
       const orderId = tx?.custom_data?.eboto_order_id;
       if (!/^[a-f0-9]{40}$/.test(String(orderId || ''))) return c.json({ ok: true, ignored: true });
-      const orderRaw = await firestoreGet(c.env, doc(orderId), { raw: true });
+      webhookStage = 'order_lookup';
+      const orderRaw = hasHintOrder && hintOrderId === orderId && hintedOrderRaw
+        ? hintedOrderRaw
+        : await firestoreGet(c.env, doc(orderId), { raw: true });
       const order = decode(orderRaw);
       if (!order || !orderRaw || !transactionMatchesOrder(tx, order) || order.transactionId !== tx.id || order.environment !== 'sandbox') {
         return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
@@ -469,11 +513,17 @@ export function registerBillingRoutes(app) {
         { merge: false, currentDocument: { exists: false } })];
       let state = order.status;
       if (eventType === 'transaction.completed' && !['paid', 'refund_review'].includes(order.status)) {
+        webhookStage = 'verify_completed';
         if (tx.status !== 'completed') return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
-        if (!await verifyCompleted(c.env, tx, order)) return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
-        if (order.price.version) {
-          const adjustments = await paddleSandboxRequest(c.env, '/adjustments?transaction_id=' + tx.id);
-          if (!Array.isArray(adjustments) || adjustments.length) return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
+        const [verified, adjustments] = await Promise.all([
+          verifyCompleted(c.env, tx, order, { timeoutMs: 4000 }),
+          order.price.version
+            ? paddleSandboxRequest(c.env, '/adjustments?transaction_id=' + tx.id, { timeoutMs: 4000 })
+            : Promise.resolve([])
+        ]);
+        if (!verified) return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
+        if (order.price.version && (!Array.isArray(adjustments) || adjustments.length)) {
+          return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
         }
         state = 'paid';
         writes.push(entitlementWrite(c.env, order, now));
@@ -484,14 +534,23 @@ export function registerBillingRoutes(app) {
       } else if (['transaction.canceled', 'transaction.past_due'].includes(eventType) && ['created', 'checkout_pending', 'checkout_ready', 'payment_failed'].includes(order.status)) {
         state = eventType === 'transaction.canceled' ? 'canceled' : 'payment_failed';
       }
-      if (state !== order.status || writes.length > 1) writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now },
-        { currentDocument: { updateTime: orderRaw.updateTime } }));
+      webhookStage = 'commit';
+      if (state !== order.status || writes.length > 1) {
+        writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now },
+          { currentDocument: { updateTime: orderRaw.updateTime } }));
+      }
       await firestoreCommit(c.env, writes);
       return c.json({ ok: true });
     } catch (err) {
       // Firestore preconditions also deduplicate concurrent deliveries. Check before signaling retry.
       if (await firestoreGet(c.env, eventDoc(eventId)).catch(() => null)) return c.json({ ok: true, duplicate: true });
-      console.error('[BILLING WEBHOOK] processing retry required');
+      const errCode = /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '') ? err.message : 'UNCLASSIFIED_ERROR';
+      console.error('[BILLING_WEBHOOK_RETRY]', JSON.stringify({
+        eventId, eventType, stage: webhookStage,
+        errorType: err?.name || 'Error',
+        internalCode: errCode,
+        upstreamStatus: Number.isInteger(err?.status) ? err.status : null
+      }));
       return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
     }
   });
