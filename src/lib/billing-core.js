@@ -143,6 +143,48 @@ export async function paddleSandboxRequest(env, path, options = {}) {
   }
 }
 
+export function diagnoseTransactionMismatch(tx, order) {
+  const meta = tx?.custom_data;
+  const items = tx?.items;
+  const item = Array.isArray(items) && items.length === 1 ? items[0] : null;
+  let payment = null;
+  if (order?.price?.version) {
+    try { payment = resolveOrderPayment(order); } catch { payment = null; }
+  }
+  const checks = {
+    txIdFormat: /^txn_[a-z0-9]{26}$/.test(tx?.id || ''),
+    orderIdMatch: meta?.eboto_order_id === order?.id,
+    uidMatch: meta?.eboto_uid === order?.uid,
+    planMatch: meta?.eboto_plan === order?.plan?.code,
+    envMatch: meta?.eboto_environment === 'sandbox',
+    collectionModeAuto: tx?.collection_mode === 'automatic',
+    singleItem: Array.isArray(items) && items.length === 1,
+    quantityOne: item?.quantity === 1
+  };
+  if (order?.price?.version) {
+    checks.paymentResolved = Boolean(payment);
+    checks.txCurrencyMatch = Boolean(payment) && tx?.currency_code === payment.currency;
+    checks.productIdMatch = item?.price?.product_id === order?.price?.productId;
+    checks.billingCycleNull = item?.price?.billing_cycle === null;
+    checks.qtyMinOne = item?.price?.quantity?.minimum === 1;
+    checks.qtyMaxOne = item?.price?.quantity?.maximum === 1;
+    checks.unitCurrencyMatch = Boolean(payment) && item?.price?.unit_price?.currency_code === payment.currency;
+    checks.unitAmountMatch = Boolean(payment) && item?.price?.unit_price?.amount === String(payment.amountMinor);
+  } else {
+    checks.legacyPriceIdMatch = item?.price?.id === order?.price?.priceId;
+  }
+  const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([k]) => k);
+  return {
+    failed,
+    txCurrency: tx?.currency_code || null,
+    expectedCurrency: payment?.currency || order?.price?.currency || null,
+    txUnitAmount: item?.price?.unit_price?.amount ?? null,
+    expectedUnitAmount: payment ? String(payment.amountMinor) : null,
+    txProductId: item?.price?.product_id || null,
+    expectedProductId: order?.price?.productId || null
+  };
+}
+
 export function transactionMatchesOrder(tx, order) {
   const meta = tx?.custom_data;
   const items = tx?.items;
@@ -290,6 +332,29 @@ export function previewTotals(tx, price) {
     taxMode: 'external',
     payment: paymentTotals,
     display: displayTotals
+  };
+}
+
+export function diagnoseCompletedMismatch(tx, order) {
+  const txDiag = diagnoseTransactionMismatch(tx, order);
+  const totals = tx?.details?.totals || null;
+  let totalsError = null;
+  if (order?.price?.version) {
+    try { previewTotals(tx, order.price); } catch (e) { totalsError = e?.message || 'TOTALS_ERROR'; }
+  }
+  return {
+    txStatus: tx?.status || null,
+    txMismatchFields: txDiag.failed,
+    totalsError,
+    totalsCurrency: totals?.currency_code || null,
+    subtotal: totals?.subtotal ?? null,
+    tax: totals?.tax ?? null,
+    discount: totals?.discount ?? null,
+    total: totals?.total ?? null,
+    balance: totals?.balance ?? null,
+    credit: totals?.credit ?? null,
+    expectedCurrency: txDiag.expectedCurrency,
+    expectedAmount: txDiag.expectedUnitAmount
   };
 }
 
