@@ -91,10 +91,30 @@ export async function paddleSandboxRequest(env, path, options = {}) {
     stage = 'response_validation';
 
     if (!response.ok || !result?.data) {
-      const error = new Error('PADDLE_UPSTREAM_UNAVAILABLE');
-      error.status = response.status;
-      throw error;
-    }
+  const safeIdentifier = value =>
+    typeof value === 'string' &&
+    /^[a-zA-Z0-9_.\[\]-]{1,120}$/.test(value)
+      ? value
+      : null;
+
+  const providerError = result?.error;
+
+  console.error('[PADDLE_API_REJECTION]', JSON.stringify({
+    status: response.status,
+    type: safeIdentifier(providerError?.type),
+    code: safeIdentifier(providerError?.code),
+    requestId: safeIdentifier(result?.meta?.request_id),
+    fields: Array.isArray(providerError?.errors)
+      ? providerError.errors.slice(0, 20).map(item => ({
+          field: safeIdentifier(item?.field)
+        }))
+      : []
+  }));
+
+  const error = new Error('PADDLE_UPSTREAM_UNAVAILABLE');
+  error.status = response.status;
+  throw error;
+}
 
     return result.data;
 
