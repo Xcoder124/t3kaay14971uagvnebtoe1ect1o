@@ -3,7 +3,8 @@ import { loadRegionalPrice } from '../lib/regional-pricing.js';
 import { checkRateLimitKV, getClientIp } from '../middleware/auth.js';
 import {
   billingConfig, billingPlan, errorResponse, paddleSandboxRequest, priceIdFor,
-  publicOrder, transactionMatchesOrder, verifyPaddleSignature, productIdFor, regionalItem, previewTotals, completedMatches
+  publicOrder, transactionMatchesOrder, verifyPaddleSignature, productIdFor, regionalItem, previewTotals, completedMatches,
+  diagnoseTransactionMismatch, diagnoseCompletedMismatch
 } from '../lib/billing-core.js';
 import {
   DEFAULT_FALLBACK_PAYMENT_CURRENCY,
@@ -217,15 +218,54 @@ export async function quote(env, planId, country, deps = {}) {
 }
 
 async function verifyCompleted(env, tx, order, options = {}) {
-  if (!completedMatches(tx, order)) return false;
+  if (!completedMatches(tx, order)) {
+    console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
+      reason: 'completed_matches_failed',
+      orderId: order?.id || null,
+      txId: tx?.id || null,
+      ...diagnoseCompletedMismatch(tx, order)
+    }));
+    return false;
+  }
   if (!order.price.version) return true;
   const embeddedCountry = tx?.address?.country_code;
   if (typeof embeddedCountry === 'string' && /^[A-Z]{2}$/.test(embeddedCountry)) {
-    return embeddedCountry === order.price.country;
+    const ok = embeddedCountry === order.price.country;
+    if (!ok) {
+      console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
+        reason: 'country_mismatch',
+        orderId: order?.id || null,
+        txId: tx?.id || null,
+        source: 'embedded',
+        txCountry: embeddedCountry,
+        expectedCountry: order.price.country
+      }));
+    }
+    return ok;
   }
-  if (!/^ctm_[a-z0-9]{26}$/.test(tx.customer_id || '') || !/^add_[a-z0-9]{26}$/.test(tx.address_id || '')) return false;
+  if (!/^ctm_[a-z0-9]{26}$/.test(tx.customer_id || '') || !/^add_[a-z0-9]{26}$/.test(tx.address_id || '')) {
+    console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
+      reason: 'missing_customer_or_address',
+      orderId: order?.id || null,
+      txId: tx?.id || null,
+      hasCustomerId: /^ctm_[a-z0-9]{26}$/.test(tx.customer_id || ''),
+      hasAddressId: /^add_[a-z0-9]{26}$/.test(tx.address_id || '')
+    }));
+    return false;
+  }
   const address = await paddleSandboxRequest(env, '/customers/' + tx.customer_id + '/addresses/' + tx.address_id, options);
-  return address.country_code === order.price.country;
+  const ok = address.country_code === order.price.country;
+  if (!ok) {
+    console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
+      reason: 'country_mismatch',
+      orderId: order?.id || null,
+      txId: tx?.id || null,
+      source: 'address_api',
+      txCountry: address?.country_code || null,
+      expectedCountry: order.price.country
+    }));
+  }
+  return ok;
 }
 function entitlementWrite(env, order, now) {
   return buildSetWrite(env, entDoc(order.id), { orderId: order.id, uid: order.uid, planId: order.plan.id, maxRegisteredVoters: order.plan.maxVoters, institutionName: order.organizationName, state: 'sandbox_paid', transactionId: order.transactionId, issuedAtMs: now, environment: 'sandbox' }, { merge: false });
@@ -505,7 +545,18 @@ export function registerBillingRoutes(app) {
         ? hintedOrderRaw
         : await firestoreGet(c.env, doc(orderId), { raw: true });
       const order = decode(orderRaw);
-      if (!order || !orderRaw || !transactionMatchesOrder(tx, order) || order.transactionId !== tx.id || order.environment !== 'sandbox') {
+      const txMatches = order ? transactionMatchesOrder(tx, order) : false;
+      if (!order || !orderRaw || !txMatches || order.transactionId !== tx.id || order.environment !== 'sandbox') {
+        console.error('[BILLING_WEBHOOK_ORDER_MISMATCH]', JSON.stringify({
+          eventId,
+          eventType,
+          orderId,
+          txId: tx?.id || null,
+          orderFound: Boolean(order && orderRaw),
+          orderTxIdMatch: order?.transactionId === tx?.id,
+          orderEnvMatch: order?.environment === 'sandbox',
+          ...(order ? diagnoseTransactionMismatch(tx, order) : {})
+        }));
         return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
       }
       const now = ts();
