@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { secureHeaders } from "hono/secure-headers";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerBillingRoutes } from "./routes/billing.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import { registerCandidateRoutes } from "./routes/candidates.js";
 import { registerVoterRoutes } from "./routes/voters.js";
@@ -90,6 +91,7 @@ app.use("*", async (c, next) => {
 });
 
 registerAuthRoutes(app);
+registerBillingRoutes(app);
 registerSettingsRoutes(app);
 registerWhitelistRoutes(app);
 registerQrRoutes(app);
