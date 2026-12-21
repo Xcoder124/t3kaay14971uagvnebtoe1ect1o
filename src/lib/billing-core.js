@@ -252,6 +252,7 @@ export function publicOrder(order) {
     createdAtMs: order.createdAtMs,
     updatedAtMs: order.updatedAtMs,
     environment: 'sandbox',
+    settledTotals: order.settledTotals || null,
     paymentVerified: order.status === 'paid',
     // These are only sandbox receipts; never claim legal invoice issuance.
     sandbox: true
@@ -378,4 +379,23 @@ export function completedMatches(tx, order) {
   } catch {
     return false;
   }
+}
+
+export function extractSettledTotals(tx) {
+  const totals = tx?.details?.totals;
+  const currency = totals?.currency_code || tx?.currency_code;
+  if (!totals || !currency || !/^[A-Z]{3}$/.test(currency)) return null;
+  const read = k => {
+    const n = totals?.[k];
+    if (typeof n !== 'string' || !/^\d+$/.test(n) || !Number.isSafeInteger(Number(n))) return null;
+    return Number(n);
+  };
+  const subtotalMinor = read('subtotal');
+  const taxMinor = read('tax');
+  const totalMinor = read('total');
+  const discountMinor = read('discount') ?? 0;
+  const balanceMinor = read('balance') ?? 0;
+  const creditMinor = read('credit') ?? 0;
+  if (subtotalMinor === null || taxMinor === null || totalMinor === null) return null;
+  return { currency, subtotalMinor, discountMinor, taxMinor, totalMinor, balanceMinor, creditMinor };
 }
