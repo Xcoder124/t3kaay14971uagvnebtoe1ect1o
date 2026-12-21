@@ -30,6 +30,7 @@ export function validatePaddlePrice(price, expectedId) {
   if (!/^\d+$/.test(String(amount)) || !/^[A-Z]{3}$/.test(String(currency)) || BigInt(amount) <= 0n || BigInt(amount) > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('BILLING_INVALID_PRICE');
   return { priceId: expectedId, amountMinor: Number(amount), currency };
 }
+
 export async function paddleSandboxRequest(env, path, options = {}) {
   let stage = 'configuration';
   let upstreamStatus = null;
@@ -38,7 +39,11 @@ export async function paddleSandboxRequest(env, path, options = {}) {
     const { baseUrl } = billingConfig(env);
 
     stage = 'url_construction';
-    const url = `${baseUrl}${path}`;
+    const url = new URL(`${baseUrl}${path}`);
+
+    if (url.origin !== 'https://sandbox-api.paddle.com') {
+      throw new Error('PADDLE_INVALID_ORIGIN');
+    }
 
     stage = 'header_construction';
     const headers = new Headers({
@@ -57,56 +62,28 @@ export async function paddleSandboxRequest(env, path, options = {}) {
     stage = 'timeout_initialization';
     const signal = AbortSignal.timeout(12000);
 
-    const probes = {
-  basic: {},
-  method: { method: 'POST' },
-  headers: { method: 'POST', headers },
-  body: { method: 'POST', headers, body },
-  signal: { method: 'POST', headers, body, signal },
-  redirect_error: {
-    method: 'POST',
-    headers,
-    body,
-    signal,
-    redirect: 'error'
-  },
-  redirect_manual: {
-    method: 'POST',
-    headers,
-    body,
-    signal,
-    redirect: 'manual'
-  }
-};
-
-const compatibility = {};
-
-for (const [name, init] of Object.entries(probes)) {
-  try {
-    new Request(url, init);
-    compatibility[name] = 'PASS';
-  } catch (err) {
-    compatibility[name] = err?.name || 'Error';
-  }
-}
-
-console.info(
-  '[PADDLE_REQUEST_COMPATIBILITY]',
-  JSON.stringify(compatibility)
-);
     stage = 'request_construction';
-    const request = new Request(url, {
+    const request = new Request(url.toString(), {
       method: options.method || 'GET',
       headers,
       ...(body !== undefined ? { body } : {}),
       signal,
-      redirect: 'error'
+      redirect: 'manual'
     });
 
     stage = 'network_execution';
     const response = await fetch(request);
 
     upstreamStatus = response.status;
+
+    // Reject redirects without forwarding credentials.
+    stage = 'redirect_validation';
+
+    if (response.status >= 300 && response.status < 400) {
+      const error = new Error('PADDLE_UNEXPECTED_REDIRECT');
+      error.status = response.status;
+      throw error;
+    }
 
     stage = 'response_parsing';
     const result = await response.json().catch(() => ({}));
@@ -125,11 +102,11 @@ console.info(
     console.error('[PADDLE_REQUEST_FAILURE]', JSON.stringify({
       stage,
       errorType: err?.name || 'Error',
+      internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '')
+        ? err.message
+        : 'UNCLASSIFIED_ERROR',
       upstreamStatus,
-      responseReceived: upstreamStatus !== null,
-      timeoutFunctionAvailable:
-        typeof AbortSignal !== 'undefined' &&
-        typeof AbortSignal.timeout === 'function'
+      responseReceived: upstreamStatus !== null
     }));
 
     throw err;
