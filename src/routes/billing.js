@@ -104,22 +104,35 @@ async function quote(env, planId, country) {
     };
 
   } catch (err) {
-    console.error('[BILLING_QUOTE_FAILURE]', JSON.stringify({
-      stage,
-      planId,
-      country,
-      errorType: err?.name || 'Error',
-      internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '')
-        ? err.message
-        : 'UNCLASSIFIED_ERROR',
-      upstreamStatus: Number.isInteger(err?.status)
-        ? err.status
-        : null
-    }));
+  console.error('[BILLING_QUOTE_FAILURE]', JSON.stringify({
+    stage,
+    planId,
+    country,
+    errorType: err?.name || 'Error',
 
-    throw err;
-  }
+    internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '')
+      ? err.message
+      : 'UNCLASSIFIED_ERROR',
+
+    upstreamStatus: Number.isInteger(err?.status)
+      ? err.status
+      : null,
+
+    timeoutFunctionAvailable:
+      typeof AbortSignal !== 'undefined' &&
+      typeof AbortSignal.timeout === 'function',
+
+    fetchAvailable: typeof fetch === 'function',
+
+    knownRuntimeError:
+      err?.message === 'AbortSignal.timeout is not a function'
+        ? 'ABORT_SIGNAL_TIMEOUT_UNSUPPORTED'
+        : null
+  }));
+
+  throw err;
 }
+  
 async function verifyCompleted(env,tx,order){
  if(!completedMatches(tx,order))return false;
  if(!order.price.version)return true;
