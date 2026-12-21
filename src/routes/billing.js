@@ -131,6 +131,7 @@ async function quote(env, planId, country) {
   }));
 
   throw err;
+  }
 }
   
 async function verifyCompleted(env,tx,order){
