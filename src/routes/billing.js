@@ -53,14 +53,65 @@ function decodeValue(v){
 }
 const decode=raw=>raw?Object.fromEntries(Object.entries(raw.fields||{}).map(([k,v])=>[k,decodeValue(v)])):null;
 const quoteDoc=id=>'billing_sandbox_quotes/'+id;
-async function quote(env,planId,country){
- const plan=billingPlan(planId);if(!plan)throw Error('BILLING_PLAN_INVALID');
- const price=await loadRegionalPrice(planId,country);
- if(plan.id===0)return {plan,price,preview:null};
- billingConfig(env);
- price.productId=productIdFor(env,plan);
- const result=await paddleSandboxRequest(env,'/transactions/preview',{method:'POST',body:{items:[regionalItem(plan,price)],currency_code:price.currency,address:{country_code:country}}});
- return {plan,price,preview:previewTotals(result,price)};
+async function quote(env, planId, country) {
+  let stage = 'plan_validation';
+
+  try {
+    const plan = billingPlan(planId);
+    if (!plan) throw Error('BILLING_PLAN_INVALID');
+
+    stage = 'regional_pricing';
+    const price = await loadRegionalPrice(planId, country);
+
+    if (plan.id === 0) {
+      return { plan, price, preview: null };
+    }
+
+    stage = 'billing_configuration';
+    billingConfig(env);
+
+    stage = 'product_resolution';
+    price.productId = productIdFor(env, plan);
+
+    stage = 'paddle_preview';
+
+    const result = await paddleSandboxRequest(
+      env,
+      '/transactions/preview',
+      {
+        method: 'POST',
+        body: {
+          items: [regionalItem(plan, price)],
+          currency_code: price.currency,
+          address: { country_code: country }
+        }
+      }
+    );
+
+    stage = 'preview_validation';
+
+    return {
+      plan,
+      price,
+      preview: previewTotals(result, price)
+    };
+
+  } catch (err) {
+    console.error('[BILLING_QUOTE_FAILURE]', JSON.stringify({
+      stage,
+      planId,
+      country,
+      errorType: err?.name || 'Error',
+      internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '')
+        ? err.message
+        : 'UNCLASSIFIED_ERROR',
+      upstreamStatus: Number.isInteger(err?.status)
+        ? err.status
+        : null
+    }));
+
+    throw err;
+  }
 }
 async function verifyCompleted(env,tx,order){
  if(!completedMatches(tx,order))return false;
