@@ -77,7 +77,18 @@ function respondErr(c, err) {
   const map = { BILLING_PLAN_INVALID: 400,BILLING_REGION_INVALID:400,BILLING_QUOTE_EXPIRED:409,BILLING_PRICE_MISMATCH:409,BILLING_FX_UNAVAILABLE:503,BILLING_PRODUCT_CONFIG_INVALID:503, BILLING_BODY_TOO_LARGE: 413, BILLING_INVALID_JSON: 400,
     BILLING_SANDBOX_ONLY: 503, BILLING_NOT_CONFIGURED: 503, BILLING_PRICE_CONFIG_INVALID: 503,
     BILLING_PRICE_NOT_CONFIGURED: 503, BILLING_INVALID_PRICE: 503, PADDLE_UPSTREAM_UNAVAILABLE: 502 };
-  console.error('[BILLING]',map[code]?code:'BILLING_UNAVAILABLE');
+  console.error('[BILLING_DIAGNOSTIC]', JSON.stringify({
+  route: c.req.path,
+  method: c.req.method,
+  errorType: err?.name || 'Error',
+  internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(code)
+    ? code
+    : 'UNCLASSIFIED_ERROR',
+  upstreamStatus: Number.isInteger(err?.status)
+    ? err.status
+    : null,
+  timestamp: new Date().toISOString()
+}));
   return errorResponse(c, map[code] ? code : 'BILLING_UNAVAILABLE', map[code] || 503);
 }
 function assertOwned(order, user) { return order && order.uid === user.uid && order.environment === 'sandbox'; }
