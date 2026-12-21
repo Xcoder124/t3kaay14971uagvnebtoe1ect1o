@@ -297,7 +297,8 @@ export function regionalItem(plan, price) {
  * and exact payment minor-unit amount, then derives a reconciled regional display breakdown
  * so display.subtotalMinor + display.taxMinor === display.totalMinor without double-taxing.
  */
-export function previewTotals(tx, price) {
+export function previewTotals(tx, price, options = {}) {
+  const allowDiscount = Boolean(options?.allowDiscount);
   const payment = resolveOrderPayment({ price });
   const totals = tx?.details?.totals;
   const read = k => {
@@ -307,18 +308,26 @@ export function previewTotals(tx, price) {
     }
     return Number(n);
   };
+  const subtotalMinor = read('subtotal');
+  const taxMinor = read('tax');
+  const totalMinor = read('total');
+  const discountMinor = read('discount');
   const paymentTotals = {
     currency: payment.currency,
-    subtotalMinor: read('subtotal'),
-    taxMinor: read('tax'),
-    totalMinor: read('total')
+    subtotalMinor,
+    taxMinor,
+    totalMinor,
+    ...(discountMinor > 0 ? { discountMinor } : {})
   };
-  // Tax-exclusive: selling price is subtotalMinor; Paddle adds taxMinor on top.
+  const discountValid = allowDiscount
+    ? (discountMinor >= 0 && discountMinor <= subtotalMinor)
+    : discountMinor === 0;
+  // Tax-exclusive: selling price is subtotalMinor; Paddle subtracts any allowed discount and adds taxMinor.
   if (
     (totals.currency_code || tx.currency_code) !== payment.currency ||
-    paymentTotals.subtotalMinor !== payment.amountMinor ||
-    paymentTotals.subtotalMinor + paymentTotals.taxMinor !== paymentTotals.totalMinor ||
-    read('discount') !== 0
+    subtotalMinor !== payment.amountMinor ||
+    !discountValid ||
+    subtotalMinor - discountMinor + taxMinor !== totalMinor
   ) {
     throw Error('BILLING_PRICE_MISMATCH');
   }
@@ -339,8 +348,9 @@ export function diagnoseCompletedMismatch(tx, order) {
   const txDiag = diagnoseTransactionMismatch(tx, order);
   const totals = tx?.details?.totals || null;
   let totalsError = null;
+  const allowDiscount = order?.environment === 'sandbox';
   if (order?.price?.version) {
-    try { previewTotals(tx, order.price); } catch (e) { totalsError = e?.message || 'TOTALS_ERROR'; }
+    try { previewTotals(tx, order.price, { allowDiscount }); } catch (e) { totalsError = e?.message || 'TOTALS_ERROR'; }
   }
   return {
     txStatus: tx?.status || null,
@@ -362,7 +372,8 @@ export function completedMatches(tx, order) {
   if (tx.status !== 'completed' || !transactionMatchesOrder(tx, order)) return false;
   if (!order.price.version) return true; // legacy webhook compatibility only
   try {
-    previewTotals(tx, order.price);
+    const allowDiscount = order.environment === 'sandbox';
+    previewTotals(tx, order.price, { allowDiscount });
     return tx.details.totals.balance === '0' && tx.details.totals.credit === '0';
   } catch {
     return false;
