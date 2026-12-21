@@ -1,5 +1,5 @@
 import { buildSetWrite, firestoreCommit, firestoreGet, verifyFirebaseIdToken } from '../lib/firebase.js';
-import { loadRegionalPrice } from '../lib/regional-pricing.js';
+import { loadRegionalPrice, PRICING_VERSION } from '../lib/regional-pricing.js';
 import { checkRateLimitKV, getClientIp } from '../middleware/auth.js';
 import {
   billingConfig, billingPlan, errorResponse, paddleSandboxRequest, priceIdFor,
@@ -278,6 +278,7 @@ function respondErr(c, err) {
     BILLING_QUOTE_EXPIRED: 409,
     BILLING_PRICE_MISMATCH: 409,
     BILLING_FX_UNAVAILABLE: 503,
+    BILLING_PPP_UNAVAILABLE: 503,
     BILLING_UNSUPPORTED_PAYMENT_CURRENCY: 503,
     BILLING_PRODUCT_CONFIG_INVALID: 503,
     BILLING_BODY_TOO_LARGE: 413,
@@ -359,7 +360,7 @@ export function registerBillingRoutes(app) {
       if (!/^[a-f0-9]{32}$/.test(quoteId || '')) throw Error('BILLING_QUOTE_EXPIRED');
       const snapshot = await firestoreGet(c.env, quoteDoc(quoteId), { raw: true });
       const q = decode(snapshot);
-      if (!snapshot || !q || q.uid !== user.uid || q.environment !== 'sandbox' || q.plan.id !== planId || q.consumed || !(Date.parse(q.expiresAt) > ts())) throw Error('BILLING_QUOTE_EXPIRED');
+      if (!snapshot || !q || q.uid !== user.uid || q.environment !== 'sandbox' || q.plan.id !== planId || q.consumed || (planId !== 0 && q.price?.version !== PRICING_VERSION) || !(Date.parse(q.expiresAt) > ts())) throw Error('BILLING_QUOTE_EXPIRED');
       const { plan, price, preview, expiresAt } = q;
       const now = ts();
       const order = {
@@ -405,6 +406,7 @@ export function registerBillingRoutes(app) {
       if (!raw || !assertOwned(order, user)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
       if (order.plan.id === 0) return errorResponse(c, 'BILLING_FREE_PLAN_NO_CHECKOUT', 409);
       if (order.status === 'paid') return errorResponse(c, 'BILLING_ALREADY_PAID', 409);
+      if (['created', 'checkout_ready'].includes(order.status) && order.price.version !== PRICING_VERSION) return errorResponse(c, 'BILLING_QUOTE_EXPIRED', 409);
       if (order.transactionId && order.status === 'checkout_ready') return c.json({ order: publicOrder(order), transactionId: order.transactionId, checkoutUrl: order.checkoutUrl || null });
       // Paddle does not guarantee client-supplied idempotency keys. Never blindly recreate
       // a transaction if the first create request timed out after Paddle accepted it.
