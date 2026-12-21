@@ -69,6 +69,13 @@ async function quote(env, planId, country) {
 
     stage = 'billing_configuration';
     billingConfig(env);
+    console.info('[BILLING_CONFIG_CHECK]', JSON.stringify({
+  environment: env.PADDLE_ENVIRONMENT || 'sandbox',
+  apiKeyPresent: Boolean(env.PADDLE_SANDBOX_API_KEY),
+  webhookSecretPresent: Boolean(env.PADDLE_SANDBOX_WEBHOOK_SECRET),
+  clientTokenPresent: Boolean(env.PADDLE_SANDBOX_CLIENT_TOKEN),
+  productIdsPresent: Boolean(env.PADDLE_SANDBOX_PRODUCT_IDS)
+}));
 
     stage = 'product_resolution';
     price.productId = productIdFor(env, plan);
