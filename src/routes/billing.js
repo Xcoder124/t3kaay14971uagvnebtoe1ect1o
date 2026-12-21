@@ -4,7 +4,7 @@ import { checkRateLimitKV, getClientIp } from '../middleware/auth.js';
 import {
   billingConfig, billingPlan, errorResponse, paddleSandboxRequest, priceIdFor,
   publicOrder, transactionMatchesOrder, verifyPaddleSignature, productIdFor, regionalItem, previewTotals, completedMatches,
-  diagnoseTransactionMismatch, diagnoseCompletedMismatch
+  diagnoseTransactionMismatch, diagnoseCompletedMismatch, extractSettledTotals
 } from '../lib/billing-core.js';
 import {
   DEFAULT_FALLBACK_PAYMENT_CURRENCY,
@@ -461,12 +461,14 @@ export function registerBillingRoutes(app) {
       // Refuse to grant on any adjustment; signed refund handling remains authoritative.
       if (!Array.isArray(adjustments) || adjustments.length) return c.json({ order: publicOrder(order) });
       const now = ts();
+      const settledTotals = extractSettledTotals(tx);
+      const paidPatch = { status: 'paid', updatedAtMs: now, ...(settledTotals ? { settledTotals } : {}) };
       try {
         await firestoreCommit(c.env, [
-          buildSetWrite(c.env, doc(id), { status: 'paid', updatedAtMs: now }, { currentDocument: { updateTime: raw.updateTime } }),
+          buildSetWrite(c.env, doc(id), paidPatch, { currentDocument: { updateTime: raw.updateTime } }),
           entitlementWrite(c.env, order, now)
         ]);
-        return c.json({ order: publicOrder({ ...order, status: 'paid', updatedAtMs: now }), entitlementActive: true });
+        return c.json({ order: publicOrder({ ...order, ...paidPatch }), entitlementActive: true });
       } catch (commitErr) {
         // Webhook may have concurrently committed the same order as paid; re-read instead of failing.
         const [latestOrder, latestEnt] = await Promise.all([
@@ -563,6 +565,7 @@ export function registerBillingRoutes(app) {
       const writes = [buildSetWrite(c.env, eventDoc(eventId), { eventId, eventType, orderId, transactionId: tx.id, receivedAtMs: now },
         { merge: false, currentDocument: { exists: false } })];
       let state = order.status;
+      let settledTotals = null;
       if (eventType === 'transaction.completed' && !['paid', 'refund_review'].includes(order.status)) {
         webhookStage = 'verify_completed';
         if (tx.status !== 'completed') return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
@@ -577,6 +580,7 @@ export function registerBillingRoutes(app) {
           return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
         }
         state = 'paid';
+        settledTotals = extractSettledTotals(tx);
         writes.push(entitlementWrite(c.env, order, now));
       } else if (eventType === 'adjustment.updated' && ['refund', 'chargeback'].includes(event.data?.action) && event.data?.status === 'approved') {
         // Refunds require operator verification before any real provisioning. Suspend sandbox access immediately.
@@ -587,7 +591,7 @@ export function registerBillingRoutes(app) {
       }
       webhookStage = 'commit';
       if (state !== order.status || writes.length > 1) {
-        writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now },
+        writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now, ...(settledTotals ? { settledTotals } : {}) },
           { currentDocument: { updateTime: orderRaw.updateTime } }));
       }
       await firestoreCommit(c.env, writes);
