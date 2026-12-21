@@ -193,8 +193,13 @@ async function data(url,ttl,maxAge,validate,timeoutMs=8000){
  if(hit&&now-hit.saved<ttl&&validate(hit.value))return hit.value;
  try{
   // Cloudflare Workers throws TypeError on redirect:'error'. Use 'manual' and reject 3xx explicitly.
+  const isSdmx=url.includes('/sdmx/');
+  const headers={
+   Accept:isSdmx?'application/vnd.sdmx.data+json, application/json':'application/json',
+   'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+  };
   const r=await fetch(url,{
-   headers:{Accept:'application/json'},
+   headers,
    signal:AbortSignal.timeout(timeoutMs),
    redirect:'manual'
   });
@@ -221,6 +226,9 @@ function resolvePppCandidateUrls(options={}){
  if(origin){
   try{const u=new URL('/api/eboto/pricing/ppp',origin);if(u.protocol==='https:')urls.push(u.toString());}catch{}
  }
+ // Direct IMF SDMX 3.0 fallback (matches ppp.js, reliable when DataMapper WAF blocks Workers).
+ const startYear=new Date().getUTCFullYear()-5;
+ urls.push(`https://api.imf.org/external/sdmx/3.0/data/dataflow/IMF.RES/WEO/~/*.PPPEX.A?c%5BTIME_PERIOD%5D=ge:${startYear}-01`);
  // Fallback directly to IMF DataMapper API.
  urls.push('https://www.imf.org/external/datamapper/api/v1/PPPEX');
  return [...new Set(urls)];
@@ -245,9 +253,10 @@ export async function loadRegionalPrice(planId,country,options={}){
  let ppp=null,pppSourceUrl=null,pppErrorCode=null;
  for(const url of pppUrls){
   try{
-   const raw=await data(url,PPP_CACHE_TTL_MS,PPP_STALE_MAX_AGE_MS,d=>normalizePppPayload(d)!==null,8000);
+   const raw=await data(url,PPP_CACHE_TTL_MS,PPP_STALE_MAX_AGE_MS,d=>normalizePppPayload(d)!==null,url.includes('/sdmx/')?9000:10000);
    ppp=normalizePppPayload(raw);
    if(ppp){pppSourceUrl=url;pppErrorCode=null;break;}
+   console.warn('[REGIONAL_PRICING_PPP_EMPTY]',JSON.stringify({url,country}));
   }catch(err){
    pppErrorCode=/^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message||'')?err.message:'PPP_PROVIDER_UNAVAILABLE';
    console.warn('[PRICING_PPP_SOURCE_FAILED]',JSON.stringify({country,currency,url,pppErrorCode,upstreamStatus:Number.isInteger(err?.status)?err.status:null}));
