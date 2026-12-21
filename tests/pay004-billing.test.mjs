@@ -378,3 +378,59 @@ test('14. pr.html embedded ep-checkout script parses cleanly without syntax erro
   assert.ok(match[1].includes('function displayOf('));
   assert.ok(match[1].includes('function paymentOf('));
 });
+
+import { regionalPrice, loadRegionalPrice } from '../src/lib/regional-pricing.js';
+
+const MOCK_ER_API_FX = {
+  result: 'success',
+  base_code: 'PHP',
+  time_last_update_unix: Math.floor(NOW_MS / 1000),
+  rates: { PHP: 1, USD: 0.0175, MYR: 0.078, JPY: 2.65 }
+};
+
+test('15. regionalPrice for PH retains PHP 24900 and attaches PHP->USD FX metadata (free plan omits fx)', () => {
+  const ph1 = regionalPrice(1, 'PH', MOCK_ER_API_FX, null, NOW_MS);
+  assert.equal(ph1.currency, 'PHP');
+  assert.equal(ph1.amountMinor, 24900);
+  assert.ok(ph1.fx);
+  assert.equal(ph1.fx.from, 'PHP');
+  assert.equal(ph1.fx.to, 'USD');
+  assert.equal(ph1.fx.rate, 0.0175);
+  assert.equal(ph1.fx.source, 'open.er-api.com');
+
+  const dual = buildDualCurrencyPrice(ph1, { nowMs: NOW_MS });
+  assert.deepEqual(dual.display, { currency: 'PHP', amountMinor: 24900 });
+  assert.deepEqual(dual.payment, { currency: 'USD', amountMinor: 436 });
+
+  const ph0 = regionalPrice(0, 'PH', MOCK_ER_API_FX, null, NOW_MS);
+  assert.equal(ph0.amountMinor, 0);
+  assert.equal(ph0.fx, undefined);
+});
+
+test('16. regionalPrice attaches cross-rate FX for unsupported MYR and omits FX for supported USD', () => {
+  const my1 = regionalPrice(1, 'MY', MOCK_ER_API_FX, null, NOW_MS);
+  assert.equal(my1.currency, 'MYR');
+  assert.ok(my1.fx);
+  assert.equal(my1.fx.from, 'MYR');
+  assert.equal(my1.fx.to, 'USD');
+  assert.equal(my1.fx.rate, 0.0175 / 0.078);
+
+  const us1 = regionalPrice(1, 'US', MOCK_ER_API_FX, null, NOW_MS);
+  assert.equal(us1.currency, 'USD');
+  assert.equal(us1.fx, undefined);
+});
+
+test('17. loadRegionalPrice uses redirect:manual and rejects 3xx without Cloudflare redirect:error crash', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedRedirect = null;
+  globalThis.fetch = async (_url, opts) => {
+    capturedRedirect = opts?.redirect;
+    return new Response(null, { status: 302, headers: { Location: 'https://evil.example/' } });
+  };
+  try {
+    await assert.rejects(() => loadRegionalPrice(1, 'PH'), /PRICING_PROVIDER_UNEXPECTED_REDIRECT/);
+    assert.equal(capturedRedirect, 'manual');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
