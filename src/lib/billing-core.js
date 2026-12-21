@@ -31,21 +31,74 @@ export function validatePaddlePrice(price, expectedId) {
   return { priceId: expectedId, amountMinor: Number(amount), currency };
 }
 export async function paddleSandboxRequest(env, path, options = {}) {
-  const { baseUrl } = billingConfig(env);
-  const response = await fetch(`${baseUrl}${path}`, {
-    method: options.method || 'GET',
-    headers: { Authorization: `Bearer ${env.PADDLE_SANDBOX_API_KEY}`, 'Content-Type': 'application/json', ...(options.idempotencyKey ? { 'Paddle-Idempotency-Key': options.idempotencyKey } : {}) },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-    signal: AbortSignal.timeout(12000), redirect: "error"
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok || !body.data) {
-    const error = new Error('PADDLE_UPSTREAM_UNAVAILABLE');
-    error.status = response.status;
-    throw error;
+  let stage = 'configuration';
+  let upstreamStatus = null;
+
+  try {
+    const { baseUrl } = billingConfig(env);
+
+    stage = 'url_construction';
+    const url = `${baseUrl}${path}`;
+
+    stage = 'header_construction';
+    const headers = new Headers({
+      Authorization: `Bearer ${env.PADDLE_SANDBOX_API_KEY}`,
+      'Content-Type': 'application/json',
+      ...(options.idempotencyKey
+        ? { 'Paddle-Idempotency-Key': options.idempotencyKey }
+        : {})
+    });
+
+    stage = 'body_serialization';
+    const body = options.body
+      ? JSON.stringify(options.body)
+      : undefined;
+
+    stage = 'timeout_initialization';
+    const signal = AbortSignal.timeout(12000);
+
+    stage = 'request_construction';
+    const request = new Request(url, {
+      method: options.method || 'GET',
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      signal,
+      redirect: 'error'
+    });
+
+    stage = 'network_execution';
+    const response = await fetch(request);
+
+    upstreamStatus = response.status;
+
+    stage = 'response_parsing';
+    const result = await response.json().catch(() => ({}));
+
+    stage = 'response_validation';
+
+    if (!response.ok || !result?.data) {
+      const error = new Error('PADDLE_UPSTREAM_UNAVAILABLE');
+      error.status = response.status;
+      throw error;
+    }
+
+    return result.data;
+
+  } catch (err) {
+    console.error('[PADDLE_REQUEST_FAILURE]', JSON.stringify({
+      stage,
+      errorType: err?.name || 'Error',
+      upstreamStatus,
+      responseReceived: upstreamStatus !== null,
+      timeoutFunctionAvailable:
+        typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function'
+    }));
+
+    throw err;
   }
-  return body.data;
 }
+
 export function transactionMatchesOrder(tx, order) {
   const meta = tx?.custom_data;
   const items = tx?.items;
