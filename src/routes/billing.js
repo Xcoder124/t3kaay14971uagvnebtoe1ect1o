@@ -322,12 +322,16 @@ export function registerBillingRoutes(app) {
       const input = c.req.query('planId'); const id = /^[0-4]$/.test(input || '') ? Number(input) : NaN;
       if (!Number.isInteger(id)) return errorResponse(c, 'BILLING_PLAN_INVALID');
       const origin = (() => { try { return new URL(c.req.url).origin; } catch { return null; } })();
-      const result = await quote(c.env, id, c.req.query('country') || 'PH', { origin });
+      const rawCountry = String(c.req.query('country') || 'PH').trim().toUpperCase();
+      if (!/^[A-Z]{2}$/.test(rawCountry)) return errorResponse(c, 'BILLING_REGION_INVALID', 400);
+      const cfHeader = String(c.req.header('cf-ipcountry') || '').trim().toUpperCase();
+      const edgeCountry = /^[A-Z]{2}$/.test(cfHeader) && !['XX', 'T1'].includes(cfHeader) ? cfHeader : null;
+      const result = await quote(c.env, id, rawCountry, { origin });
       const quoteId = crypto.randomUUID().replaceAll('-', '');
       const expiresAt = new Date(ts() + 15 * 60 * 1000).toISOString();
       const record = { ...result, uid: c.get('billingCustomer').uid, expiresAt, environment: 'sandbox', consumed: false };
       await firestoreCommit(c.env, [buildSetWrite(c.env, quoteDoc(quoteId), record, { merge: false, currentDocument: { exists: false } })]);
-      return c.json({ ...result, quoteId, expiresAt, environment: 'sandbox' });
+      return c.json({ ...result, quoteId, expiresAt, edgeCountry, environment: 'sandbox' });
     } catch (err) { return respondErr(c, err); }
   });
 
