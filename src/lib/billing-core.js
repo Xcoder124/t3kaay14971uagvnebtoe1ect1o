@@ -1,4 +1,5 @@
 // PAY-002 / PAY-004: one-time institutional orders, deliberately restricted to Paddle SANDBOX.
+import { PRICING_VERSION } from './regional-pricing.js';
 import {
   computeDisplayPreviewTotals,
   isPaddleSupportedCurrency,
@@ -226,12 +227,17 @@ export async function verifyPaddleSignature(raw, header, secret, nowMs = Date.no
   });
 }
 export function publicOrder(order) {
+  // Unpaid orders priced by an older formula, or expired before checkout, must be re-quoted.
+  const stale = (['created', 'checkout_ready'].includes(order.status) && order.price?.version !== PRICING_VERSION)
+    || order.status === 'expired'
+    || (order.status === 'created' && !(Date.parse(order.expiresAt) > Date.now()));
   let display = null;
   let payment = null;
   try { display = resolveOrderDisplay(order); } catch { display = null; }
   try { payment = resolveOrderPayment(order); } catch { payment = null; }
   return {
     id: order.id,
+    stale,
     plan: {
       id: order.plan.id,
       code: order.plan.code,
