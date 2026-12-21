@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { secureHeaders } from "hono/secure-headers";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerBillingRoutes } from "./routes/billing.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import { registerCandidateRoutes } from "./routes/candidates.js";
 import { registerVoterRoutes } from "./routes/voters.js";
@@ -70,7 +71,6 @@ app.use("*", async (c, next) => {
       "x-csrf-token",
       "X-Admin-Key",
       "X-Reauth-Token",
-      "x-ai-service-key",
       "x-tsf-Client-Surface",
       "x-tsf-Device-Class",
       "x-tsf-PC-Device-ID",
@@ -84,12 +84,14 @@ app.use("*", async (c, next) => {
 app.use("*", async (c, next) => {
   await next();
   const m = c.req.method;
+  if (c.get("cost02SelectiveInvalidation") === true) return;
   if (m !== "GET" && m !== "OPTIONS" && m !== "HEAD" && (c.req.path.startsWith("/admin") || c.req.path.startsWith("/activate"))) {
     invalidate();
   }
 });
 
 registerAuthRoutes(app);
+registerBillingRoutes(app);
 registerSettingsRoutes(app);
 registerWhitelistRoutes(app);
 registerQrRoutes(app);
@@ -98,6 +100,8 @@ registerVoterRoutes(app);
 registerVotingRoutes(app);
 registerAdviserRoutes(app);
 registerBackupRoutes(app);
+// AI Checks retired: reject before any AI handler or external provider call.
+app.use("/ai/*", async c => c.json({code:"AI_CHECKS_RETIRED",error:"AI Checks are no longer available."},410));
 registerAiRoutes(app);
 registerDiagnosticsRoutes(app);
 
