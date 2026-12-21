@@ -239,7 +239,7 @@ export function resolveOrderDisplay(orderOrPrice) {
  * Derives a consistent regional display breakdown (subtotal + tax === total) from Paddle's
  * payment-currency preview totals without double-taxation or rounding mismatch.
  */
-export function computeDisplayPreviewTotals(paymentTotals, dualPrice) {
+export function computeDisplayPreviewTotals(paymentTotals, dualPrice, { taxMode = 'external' } = {}) {
   const display = resolveOrderDisplay(dualPrice);
   const payment = resolveOrderPayment(dualPrice);
 
@@ -252,6 +252,22 @@ export function computeDisplayPreviewTotals(paymentTotals, dualPrice) {
     };
   }
 
+  // Tax-exclusive (default): selling price is subtotal, tax is added on top for the buyer.
+  if (taxMode === 'external') {
+    const paySubtotal = paymentTotals.subtotalMinor;
+    const displaySubtotalMinor = display.amountMinor;
+    const displayTaxMinor = paySubtotal > 0
+      ? Math.round((displaySubtotalMinor * paymentTotals.taxMinor) / paySubtotal)
+      : 0;
+    return {
+      currency: display.currency,
+      subtotalMinor: displaySubtotalMinor,
+      taxMinor: displayTaxMinor,
+      totalMinor: displaySubtotalMinor + displayTaxMinor
+    };
+  }
+
+  // Tax-inclusive fallback (legacy orders only).
   const payTotal = paymentTotals.totalMinor;
   if (!Number.isSafeInteger(payTotal) || payTotal <= 0) {
     return {
@@ -262,7 +278,6 @@ export function computeDisplayPreviewTotals(paymentTotals, dualPrice) {
     };
   }
 
-  // Proportional allocation guarantees subtotalMinor + taxMinor === display.amountMinor exactly.
   const displayTotalMinor = display.amountMinor;
   const displaySubtotalMinor = Math.round((displayTotalMinor * paymentTotals.subtotalMinor) / payTotal);
   const displayTaxMinor = displayTotalMinor - displaySubtotalMinor;

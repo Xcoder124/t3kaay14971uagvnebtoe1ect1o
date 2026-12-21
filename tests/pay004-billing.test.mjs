@@ -147,7 +147,7 @@ test('8. regionalItem sends Paddle-supported payment currency and refuses PHP', 
   assert.equal(item.quantity, 1);
   assert.equal(item.price.product_id, SAMPLE_PRO_ID);
   assert.equal(item.price.billing_cycle, null);
-  assert.equal(item.price.tax_mode, 'internal');
+  assert.equal(item.price.tax_mode, 'external');
   assert.deepEqual(item.price.unit_price, { amount: '436', currency_code: 'USD' });
   assert.deepEqual(item.price.quantity, { minimum: 1, maximum: 1 });
 
@@ -167,42 +167,50 @@ test('9. previewTotals validates payment totals and reconciles display subtotal+
     productId: SAMPLE_PRO_ID
   }, { fx: TEST_PHP_TO_USD_FX, nowMs: NOW_MS });
 
-  // Tax-inclusive preview: $4.36 total = $3.89 subtotal + $0.47 tax (no double-taxation)
+  // Tax-exclusive preview: $4.36 selling price (subtotal) + $0.52 tax (12%) = $4.88 total paid by buyer
   const previewTx = {
     currency_code: 'USD',
     details: {
       totals: {
         currency_code: 'USD',
-        subtotal: '389',
-        tax: '47',
-        total: '436',
+        subtotal: '436',
+        tax: '52',
+        total: '488',
         discount: '0'
       }
     }
   };
   const totals = previewTotals(previewTx, dual);
   assert.equal(totals.currency, 'USD');
-  assert.equal(totals.totalMinor, 436);
-  assert.equal(totals.subtotalMinor + totals.taxMinor, 436);
-  assert.deepEqual(totals.payment, { currency: 'USD', subtotalMinor: 389, taxMinor: 47, totalMinor: 436 });
+  assert.equal(totals.taxMode, 'external');
+  assert.equal(totals.subtotalMinor, 436);
+  assert.equal(totals.taxMinor, 52);
+  assert.equal(totals.totalMinor, 488);
+  assert.deepEqual(totals.payment, { currency: 'USD', subtotalMinor: 436, taxMinor: 52, totalMinor: 488 });
   assert.equal(totals.display.currency, 'PHP');
-  assert.equal(totals.display.totalMinor, 24900);
-  assert.equal(totals.display.subtotalMinor + totals.display.taxMinor, 24900);
+  assert.equal(totals.display.subtotalMinor, 24900);
+  assert.equal(totals.display.totalMinor, totals.display.subtotalMinor + totals.display.taxMinor);
+  assert.ok(totals.display.taxMinor > 0);
 
-  // Reject tampered total, wrong currency, or unexpected discount
+  // Reject tampered subtotal, wrong math, wrong currency, or unexpected discount
   assert.throws(() => previewTotals({
     currency_code: 'USD',
-    details: { totals: { currency_code: 'USD', subtotal: '389', tax: '47', total: '500', discount: '0' } }
+    details: { totals: { currency_code: 'USD', subtotal: '400', tax: '52', total: '452', discount: '0' } }
+  }, dual), /BILLING_PRICE_MISMATCH/);
+
+  assert.throws(() => previewTotals({
+    currency_code: 'USD',
+    details: { totals: { currency_code: 'USD', subtotal: '436', tax: '52', total: '500', discount: '0' } }
   }, dual), /BILLING_PRICE_MISMATCH/);
 
   assert.throws(() => previewTotals({
     currency_code: 'PHP',
-    details: { totals: { currency_code: 'PHP', subtotal: '389', tax: '47', total: '436', discount: '0' } }
+    details: { totals: { currency_code: 'PHP', subtotal: '436', tax: '52', total: '488', discount: '0' } }
   }, dual), /BILLING_PRICE_MISMATCH/);
 
   assert.throws(() => previewTotals({
     currency_code: 'USD',
-    details: { totals: { currency_code: 'USD', subtotal: '389', tax: '47', total: '436', discount: '10' } }
+    details: { totals: { currency_code: 'USD', subtotal: '436', tax: '52', total: '488', discount: '10' } }
   }, dual), /BILLING_PRICE_MISMATCH/);
 });
 
@@ -249,9 +257,9 @@ test('10. transactionMatchesOrder & completedMatches verify exact payment curren
     details: {
       totals: {
         currency_code: 'USD',
-        subtotal: '389',
-        tax: '47',
-        total: '436',
+        subtotal: '436',
+        tax: '52',
+        total: '488',
         discount: '0',
         balance: '0',
         credit: '0'

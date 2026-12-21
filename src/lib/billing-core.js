@@ -237,7 +237,7 @@ export function regionalItem(plan, price) {
       description: 'E-Boto ' + plan.name + ' (one election)',
       name: 'E-Boto ' + plan.name,
       billing_cycle: null,
-      tax_mode: 'internal',
+      tax_mode: 'external',
       unit_price: {
         amount: String(payment.amountMinor),
         currency_code: payment.currency
@@ -268,21 +268,23 @@ export function previewTotals(tx, price) {
     taxMinor: read('tax'),
     totalMinor: read('total')
   };
+  // Tax-exclusive: selling price is subtotalMinor; Paddle adds taxMinor on top.
   if (
     (totals.currency_code || tx.currency_code) !== payment.currency ||
-    paymentTotals.totalMinor !== payment.amountMinor ||
+    paymentTotals.subtotalMinor !== payment.amountMinor ||
     paymentTotals.subtotalMinor + paymentTotals.taxMinor !== paymentTotals.totalMinor ||
     read('discount') !== 0
   ) {
     throw Error('BILLING_PRICE_MISMATCH');
   }
-  const displayTotals = computeDisplayPreviewTotals(paymentTotals, price);
+  const displayTotals = computeDisplayPreviewTotals(paymentTotals, price, { taxMode: 'external' });
   return {
     // Legacy top-level fields remain aligned with Paddle payment totals
     currency: paymentTotals.currency,
     subtotalMinor: paymentTotals.subtotalMinor,
     taxMinor: paymentTotals.taxMinor,
     totalMinor: paymentTotals.totalMinor,
+    taxMode: 'external',
     payment: paymentTotals,
     display: displayTotals
   };
