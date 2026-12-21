@@ -1,8 +1,9 @@
 import { buildSetWrite, firestoreCommit, firestoreGet, verifyFirebaseIdToken } from '../lib/firebase.js';
+import { loadRegionalPrice } from '../lib/regional-pricing.js';
 import { checkRateLimitKV, getClientIp } from '../middleware/auth.js';
 import {
   billingConfig, billingPlan, errorResponse, paddleSandboxRequest, priceIdFor,
-  publicOrder, transactionMatchesOrder, validatePaddlePrice, verifyPaddleSignature
+  publicOrder, transactionMatchesOrder, verifyPaddleSignature, productIdFor, regionalItem, previewTotals, completedMatches
 } from '../lib/billing-core.js';
 
 const ORDER_COLLECTION = 'billing_sandbox_orders';
@@ -38,21 +39,45 @@ async function guardWrites(c, next) {
   if (rl.limited) return errorResponse(c, 'BILLING_RATE_LIMIT', 429);
   return next();
 }
-async function quote(env, planId) {
-  const plan = billingPlan(planId);
-  if (!plan) throw new Error('BILLING_PLAN_INVALID');
-  if (plan.id === 0) return { plan, price: { amountMinor: 0, currency: 'PHP', priceId: null } };
-  const config = billingConfig(env);
-  const priceId = priceIdFor(config, plan);
-  const paddlePrice = await paddleSandboxRequest(env, `/prices/${priceId}`);
-  return { plan, price: validatePaddlePrice(paddlePrice, priceId) };
+// Decode the same Firestore snapshot used for optimistic concurrency.
+function decodeValue(v){
+ if(!v||typeof v!=='object')throw Error('BILLING_DOCUMENT_INVALID');
+ if('nullValue'in v)return null;
+ if('stringValue'in v)return v.stringValue;
+ if('booleanValue'in v)return v.booleanValue;
+ if('integerValue'in v)return Number(v.integerValue);
+ if('doubleValue'in v)return Number(v.doubleValue);
+ if('mapValue'in v)return Object.fromEntries(Object.entries(v.mapValue.fields||{}).map(([k,x])=>[k,decodeValue(x)]));
+ if('arrayValue'in v)return (v.arrayValue.values||[]).map(decodeValue);
+ throw Error('BILLING_DOCUMENT_INVALID');
+}
+const decode=raw=>raw?Object.fromEntries(Object.entries(raw.fields||{}).map(([k,v])=>[k,decodeValue(v)])):null;
+const quoteDoc=id=>'billing_sandbox_quotes/'+id;
+async function quote(env,planId,country){
+ const plan=billingPlan(planId);if(!plan)throw Error('BILLING_PLAN_INVALID');
+ const price=await loadRegionalPrice(planId,country);
+ if(plan.id===0)return {plan,price,preview:null};
+ billingConfig(env);
+ price.productId=productIdFor(env,plan);
+ const result=await paddleSandboxRequest(env,'/transactions/preview',{method:'POST',body:{items:[regionalItem(plan,price)],currency_code:price.currency,address:{country_code:country}}});
+ return {plan,price,preview:previewTotals(result,price)};
+}
+async function verifyCompleted(env,tx,order){
+ if(!completedMatches(tx,order))return false;
+ if(!order.price.version)return true;
+ if(!/^ctm_[a-z0-9]{26}$/.test(tx.customer_id||'')||!/^add_[a-z0-9]{26}$/.test(tx.address_id||''))return false;
+ const address=await paddleSandboxRequest(env,'/customers/'+tx.customer_id+'/addresses/'+tx.address_id);
+ return address.country_code===order.price.country;
+}
+function entitlementWrite(env,order,now){
+ return buildSetWrite(env,entDoc(order.id),{orderId:order.id,uid:order.uid,planId:order.plan.id,maxRegisteredVoters:order.plan.maxVoters,institutionName:order.organizationName,state:'sandbox_paid',transactionId:order.transactionId,issuedAtMs:now,environment:'sandbox'},{merge:false});
 }
 function respondErr(c, err) {
   const code = err?.message || 'BILLING_UNAVAILABLE';
-  const map = { BILLING_PLAN_INVALID: 400, BILLING_BODY_TOO_LARGE: 413, BILLING_INVALID_JSON: 400,
+  const map = { BILLING_PLAN_INVALID: 400,BILLING_REGION_INVALID:400,BILLING_QUOTE_EXPIRED:409,BILLING_PRICE_MISMATCH:409,BILLING_FX_UNAVAILABLE:503,BILLING_PRODUCT_CONFIG_INVALID:503, BILLING_BODY_TOO_LARGE: 413, BILLING_INVALID_JSON: 400,
     BILLING_SANDBOX_ONLY: 503, BILLING_NOT_CONFIGURED: 503, BILLING_PRICE_CONFIG_INVALID: 503,
     BILLING_PRICE_NOT_CONFIGURED: 503, BILLING_INVALID_PRICE: 503, PADDLE_UPSTREAM_UNAVAILABLE: 502 };
-  console.error('[BILLING]', code);
+  console.error('[BILLING]',map[code]?code:'BILLING_UNAVAILABLE');
   return errorResponse(c, map[code] ? code : 'BILLING_UNAVAILABLE', map[code] || 503);
 }
 function assertOwned(order, user) { return order && order.uid === user.uid && order.environment === 'sandbox'; }
@@ -68,12 +93,16 @@ export function registerBillingRoutes(app) {
   });
 
   // Public catalog from Paddle. Auth is enforced so it cannot be used for uncontrolled price scraping.
-  app.get('/api/billing/quote', customer, async c => {
+  app.get('/api/billing/quote', customer, guardWrites, async c => {
     try {
-      const id = Number(c.req.query('planId'));
+      const input=c.req.query('planId');const id = /^[0-4]$/.test(input||'')?Number(input):NaN;
       if (!Number.isInteger(id)) return errorResponse(c, 'BILLING_PLAN_INVALID');
-      return c.json({ ...(await quote(c.env, id)), environment: 'sandbox',
-        note: 'Actual checkout taxes and localized totals are calculated by Paddle.' });
+      const result=await quote(c.env,id,c.req.query('country')||'PH');
+      const quoteId=crypto.randomUUID().replaceAll('-','');
+      const expiresAt=new Date(ts()+15*60*1000).toISOString();
+      const record={...result,uid:c.get('billingCustomer').uid,expiresAt,environment:'sandbox',consumed:false};
+      await firestoreCommit(c.env,[buildSetWrite(c.env,quoteDoc(quoteId),record,{merge:false,currentDocument:{exists:false}})]);
+      return c.json({...result,quoteId,expiresAt,environment:'sandbox'});
     } catch (err) { return respondErr(c, err); }
   });
 
@@ -94,20 +123,26 @@ export function registerBillingRoutes(app) {
     try {
       const existing = await firestoreGet(c.env, path);
       if (existing) {
-        if (!assertOwned(existing, user) || existing.plan.id !== planId || existing.organizationName !== organizationName) return errorResponse(c, 'BILLING_IDEMPOTENCY_CONFLICT', 409);
+        if (!assertOwned(existing, user) || existing.plan.id !== planId || existing.organizationName !== organizationName || existing.quoteId!==body.quoteId) return errorResponse(c, 'BILLING_IDEMPOTENCY_CONFLICT', 409);
         return c.json({ order: publicOrder(existing) });
       }
-      const { plan, price } = await quote(c.env, planId);
+      const quoteId=body?.quoteId;
+      if(!/^[a-f0-9]{32}$/.test(quoteId||''))throw Error('BILLING_QUOTE_EXPIRED');
+      const snapshot=await firestoreGet(c.env,quoteDoc(quoteId),{raw:true});
+      const q=decode(snapshot);
+      if(!snapshot||!q||q.uid!==user.uid||q.environment!=='sandbox'||q.plan.id!==planId||q.consumed||!(Date.parse(q.expiresAt)>ts()))throw Error('BILLING_QUOTE_EXPIRED');
+      const {plan,price,preview,expiresAt}=q;
       const now = ts();
-      const order = { id, uid: user.uid, email: user.email, plan, price, organizationName,
+      const order = { id,quoteId,preview,expiresAt, uid: user.uid, email: user.email, plan, price, organizationName,
         environment: 'sandbox', status: plan.id === 0 ? 'free_pending_review' : 'created',
         createdAtMs: now, updatedAtMs: now };
-      await firestoreCommit(c.env, [buildSetWrite(c.env, path, order, { merge: false, currentDocument: { exists: false } })]);
+      await firestoreCommit(c.env, [buildSetWrite(c.env, path, order, { merge: false, currentDocument: { exists: false } }),
+      buildSetWrite(c.env,quoteDoc(quoteId),{consumed:true},{currentDocument:{updateTime:snapshot.updateTime}})]);
       return c.json({ order: publicOrder(order) }, 201);
     } catch (err) {
       // A competing retry may already have committed; never return someone else's order.
       const existing = await firestoreGet(c.env, path).catch(() => null);
-      if (existing && assertOwned(existing, user) && existing.plan.id === planId && existing.organizationName === organizationName) return c.json({ order: publicOrder(existing) });
+      if (existing && assertOwned(existing, user) && existing.plan.id === planId && existing.organizationName === organizationName && existing.quoteId===body.quoteId) return c.json({ order: publicOrder(existing) });
       return respondErr(c, err);
     }
   });
@@ -120,33 +155,54 @@ export function registerBillingRoutes(app) {
     const user = c.get('billingCustomer');
     try {
       const raw = await firestoreGet(c.env, doc(id), { raw: true });
-      const order = await firestoreGet(c.env, doc(id));
+      const order = decode(raw);
       if (!raw || !assertOwned(order, user)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
       if (order.plan.id === 0) return errorResponse(c, 'BILLING_FREE_PLAN_NO_CHECKOUT', 409);
       if (order.status === 'paid') return errorResponse(c, 'BILLING_ALREADY_PAID', 409);
-      if (order.transactionId) return c.json({ order: publicOrder(order), transactionId: order.transactionId, checkoutUrl: order.checkoutUrl || null });
+      if (order.transactionId && order.status==='checkout_ready') return c.json({ order: publicOrder(order), transactionId: order.transactionId, checkoutUrl: order.checkoutUrl || null });
       // Paddle does not guarantee client-supplied idempotency keys. Never blindly recreate
       // a transaction if the first create request timed out after Paddle accepted it.
       if (order.status === 'checkout_pending') return errorResponse(c, 'BILLING_CHECKOUT_RECONCILIATION_REQUIRED', 409);
-      if (!['created', 'checkout_pending'].includes(order.status)) return errorResponse(c, 'BILLING_ORDER_NOT_PAYABLE', 409);
-      // Compare current catalog price with the immutable order quote.
-      const fresh = await quote(c.env, order.plan.id);
-      if (fresh.price.priceId !== order.price.priceId || fresh.price.amountMinor !== order.price.amountMinor || fresh.price.currency !== order.price.currency) return errorResponse(c, 'BILLING_PRICE_CHANGED', 409);
+      if (order.status!=='created') return errorResponse(c, 'BILLING_ORDER_NOT_PAYABLE', 409);
+      if(!order.price.version||!(Date.parse(order.expiresAt)>ts())){
+        await firestoreCommit(c.env,[buildSetWrite(c.env,doc(id),{status:'expired',updatedAtMs:ts()},{currentDocument:{updateTime:raw.updateTime}})]);
+        return errorResponse(c,'BILLING_QUOTE_EXPIRED',409);
+      }
       const now = ts();
       await firestoreCommit(c.env, [buildSetWrite(c.env, doc(id), { status: 'checkout_pending', updatedAtMs: now },
         { currentDocument: { updateTime: raw.updateTime } })]);
       const tx = await paddleSandboxRequest(c.env, '/transactions', {
         method: 'POST',
-        body: { collection_mode: 'automatic', items: [{ price_id: order.price.priceId, quantity: 1 }],
+        body: { collection_mode: 'automatic', currency_code:order.price.currency, items: [regionalItem(order.plan,order.price)],
           custom_data: { eboto_order_id: id, eboto_uid: user.uid, eboto_plan: order.plan.code, eboto_environment: 'sandbox' } }
       });
       if (!transactionMatchesOrder(tx, order)) throw new Error('PADDLE_TRANSACTION_MISMATCH');
       // Durable transaction link. Webhook may arrive early; webhook retries are safe until this link exists.
+      const locked=await firestoreGet(c.env,doc(id),{raw:true});
+      if(decode(locked)?.status!=='checkout_pending')throw Error('BILLING_ORDER_MISMATCH');
       await firestoreCommit(c.env, [buildSetWrite(c.env, doc(id),
-        { transactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', updatedAtMs: ts() })]);
+        { transactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', updatedAtMs: ts() },{currentDocument:{updateTime:locked.updateTime}})]);
       const updated = { ...order, transactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', updatedAtMs: ts() };
       return c.json({ order: publicOrder(updated), transactionId: tx.id, checkoutUrl: tx.checkout?.url || null });
     } catch (err) { return respondErr(c, err); }
+  });
+
+  app.post('/api/billing/reconcile',customer,guardWrites,async c=>{
+    try{
+      const body=await jsonLimited(c),id=body?.orderId;
+      if(!/^[a-f0-9]{40}$/.test(id||''))return errorResponse(c,'BILLING_ORDER_INVALID');
+      const raw=await firestoreGet(c.env,doc(id),{raw:true}),order=decode(raw);
+      if(!raw||!assertOwned(order,c.get('billingCustomer')))return errorResponse(c,'BILLING_ORDER_NOT_FOUND',404);
+      if(!order.price.version||!isPaddleTx(order.transactionId)||!['checkout_ready','checkout_pending','payment_failed'].includes(order.status))return c.json({order:publicOrder(order)});
+      const tx=await paddleSandboxRequest(c.env,'/transactions/'+order.transactionId);
+      if(!await verifyCompleted(c.env,tx,order))return c.json({order:publicOrder(order)});
+      // Refuse to grant on any adjustment; signed refund handling remains authoritative.
+      const adjustments=await paddleSandboxRequest(c.env,'/adjustments?transaction_id='+order.transactionId);
+      if(!Array.isArray(adjustments)||adjustments.length)return c.json({order:publicOrder(order)});
+      const now=ts();
+      await firestoreCommit(c.env,[buildSetWrite(c.env,doc(id),{status:'paid',updatedAtMs:now},{currentDocument:{updateTime:raw.updateTime}}),entitlementWrite(c.env,order,now)]);
+      return c.json({order:publicOrder({...order,status:'paid',updatedAtMs:now})});
+    }catch(err){return respondErr(c,err)}
   });
 
   app.get('/api/billing/orders/:id', customer, async c => {
@@ -166,8 +222,8 @@ export function registerBillingRoutes(app) {
       const order = await firestoreGet(c.env, doc(orderId));
       if (!assertOwned(order, c.get('billingCustomer'))) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
       const entitlement = await firestoreGet(c.env, entDoc(orderId));
-      return c.json({ active: entitlement?.state === 'sandbox_paid', sandbox: true,
-        entitlement: entitlement?.state === 'sandbox_paid' ? { orderId, plan: order.plan, state: entitlement.state, issuedAtMs: entitlement.issuedAtMs } : null });
+      return c.json({ active: order.status==='paid' && entitlement?.state === 'sandbox_paid', sandbox: true,
+        entitlement: order.status==='paid' && entitlement?.state === 'sandbox_paid' ? { orderId, plan: order.plan, state: entitlement.state, issuedAtMs: entitlement.issuedAtMs } : null });
     } catch (err) { return respondErr(c, err); }
   });
 
@@ -195,7 +251,7 @@ export function registerBillingRoutes(app) {
       const orderId = tx?.custom_data?.eboto_order_id;
       if (!/^[a-f0-9]{40}$/.test(String(orderId || ''))) return c.json({ ok: true, ignored: true });
       const orderRaw = await firestoreGet(c.env, doc(orderId), { raw: true });
-      const order = await firestoreGet(c.env, doc(orderId));
+      const order = decode(orderRaw);
       if (!order || !orderRaw || !transactionMatchesOrder(tx, order) || order.transactionId !== tx.id || order.environment !== 'sandbox') {
         return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
       }
@@ -203,27 +259,30 @@ export function registerBillingRoutes(app) {
       const writes = [buildSetWrite(c.env, eventDoc(eventId), { eventId, eventType, orderId, transactionId: tx.id, receivedAtMs: now },
         { merge: false, currentDocument: { exists: false } })];
       let state = order.status;
-      if (eventType === 'transaction.completed' && tx.status === 'completed' && order.status !== 'refund_review') {
+      if (eventType === 'transaction.completed' && !['paid','refund_review'].includes(order.status)) {
+        if(tx.status!=='completed')return errorResponse(c,'BILLING_WEBHOOK_RETRY',503);
+        if(!await verifyCompleted(c.env,tx,order))return errorResponse(c,'BILLING_WEBHOOK_ORDER_MISMATCH',409);
+        if(order.price.version){
+          const adjustments=await paddleSandboxRequest(c.env,'/adjustments?transaction_id='+tx.id);
+          if(!Array.isArray(adjustments)||adjustments.length)return errorResponse(c,'BILLING_WEBHOOK_RETRY',503);
+        }
         state = 'paid';
-        writes.push(buildSetWrite(c.env, entDoc(orderId), {
-          orderId, uid: order.uid, planId: order.plan.id, institutionName: order.organizationName,
-          state: 'sandbox_paid', transactionId: tx.id, issuedAtMs: now, environment: 'sandbox'
-        }, { merge: false }));
-      } else if (eventType === 'adjustment.updated' && event.data?.action === 'refund' && event.data?.status === 'approved') {
+        writes.push(entitlementWrite(c.env,order,now));
+      } else if (eventType === 'adjustment.updated' && ['refund','chargeback'].includes(event.data?.action) && event.data?.status === 'approved') {
         // Refunds require operator verification before any real provisioning. Suspend sandbox access immediately.
         state = 'refund_review';
         writes.push(buildSetWrite(c.env, entDoc(orderId), { state: 'refund_review', updatedAtMs: now }, { merge: true }));
       } else if (['transaction.canceled', 'transaction.past_due'].includes(eventType) && ['created', 'checkout_pending', 'checkout_ready', 'payment_failed'].includes(order.status)) {
         state = eventType === 'transaction.canceled' ? 'canceled' : 'payment_failed';
       }
-      if (state !== order.status) writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now },
+      if (state !== order.status || writes.length>1) writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now },
         { currentDocument: { updateTime: orderRaw.updateTime } }));
       await firestoreCommit(c.env, writes);
       return c.json({ ok: true });
     } catch (err) {
       // Firestore preconditions also deduplicate concurrent deliveries. Check before signaling retry.
       if (await firestoreGet(c.env, eventDoc(eventId)).catch(() => null)) return c.json({ ok: true, duplicate: true });
-      console.error('[BILLING WEBHOOK]', err?.message || err);
+      console.error('[BILLING WEBHOOK] processing retry required');
       return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
     }
   });

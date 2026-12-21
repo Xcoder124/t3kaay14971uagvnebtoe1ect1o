@@ -1,10 +1,10 @@
 // PAY-002: one-time institutional orders, deliberately restricted to Paddle SANDBOX.
 const PLANS = Object.freeze([
-  { id: 0, code: 'free', name: 'Free', minVoters: 1, maxVoters: 50 },
-  { id: 1, code: 'essential', name: 'Essential', minVoters: 51, maxVoters: 1000 },
-  { id: 2, code: 'standard', name: 'Standard', minVoters: 1001, maxVoters: 3500 },
-  { id: 3, code: 'professional', name: 'Professional', minVoters: 3501, maxVoters: 7000 },
-  { id: 4, code: 'institutional', name: 'Institutional', minVoters: 7001, maxVoters: 15000 }
+  { id: 0, code: 'free', name: 'Free', maxVoters: 50, maxRegisteredVoters: 50 },
+  { id: 1, code: 'essential', name: 'Essential', maxVoters: 1000, maxRegisteredVoters: 1000 },
+  { id: 2, code: 'standard', name: 'Standard', maxVoters: 3500, maxRegisteredVoters: 3500 },
+  { id: 3, code: 'professional', name: 'Professional', maxVoters: 7000, maxRegisteredVoters: 7000 },
+  { id: 4, code: 'institutional', name: 'Institutional', maxVoters: 15000, maxRegisteredVoters: 15000 }
 ]);
 export function billingPlan(input) {
   if (!Number.isInteger(input)) return null;
@@ -36,7 +36,7 @@ export async function paddleSandboxRequest(env, path, options = {}) {
     method: options.method || 'GET',
     headers: { Authorization: `Bearer ${env.PADDLE_SANDBOX_API_KEY}`, 'Content-Type': 'application/json', ...(options.idempotencyKey ? { 'Paddle-Idempotency-Key': options.idempotencyKey } : {}) },
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-    signal: AbortSignal.timeout(12000)
+    signal: AbortSignal.timeout(12000), redirect: "error"
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.data) {
@@ -53,7 +53,14 @@ export function transactionMatchesOrder(tx, order) {
     meta?.eboto_order_id === order.id && meta?.eboto_uid === order.uid &&
     meta?.eboto_plan === order.plan.code && meta?.eboto_environment === 'sandbox' &&
     tx.collection_mode === 'automatic' && Array.isArray(items) && items.length === 1 &&
-    items[0].price?.id === order.price.priceId && items[0].quantity === 1);
+    items[0].quantity === 1 && (order.price.version ?
+      tx.currency_code === order.price.currency &&
+      items[0].price?.product_id === order.price.productId &&
+      items[0].price?.billing_cycle === null &&
+      items[0].price?.quantity?.minimum === 1 && items[0].price?.quantity?.maximum === 1 &&
+      items[0].price?.unit_price?.currency_code === order.price.currency &&
+      items[0].price?.unit_price?.amount === String(order.price.amountMinor)
+      : items[0].price?.id === order.price.priceId));
   // Catalog price IDs remain stable even when Paddle localizes checkout currency.
 }
 function validHex(hex) { return /^[a-f0-9]{64}$/i.test(hex); }
@@ -76,7 +83,7 @@ export async function verifyPaddleSignature(raw, header, secret, nowMs = Date.no
 }
 export function publicOrder(order) {
   return {
-    id: order.id, plan: order.plan, organizationName: order.organizationName,
+    id: order.id, plan: {id:order.plan.id,code:order.plan.code,name:order.plan.name,maxVoters:order.plan.maxVoters,maxRegisteredVoters:order.plan.maxVoters}, quantity:1, preview:order.preview||null, expiresAt:order.expiresAt||null, organizationName: order.organizationName,
     status: order.status, price: order.price, transactionId: order.transactionId || null,
     createdAtMs: order.createdAtMs, updatedAtMs: order.updatedAtMs,
     environment: 'sandbox', paymentVerified: order.status === 'paid',
@@ -86,4 +93,24 @@ export function publicOrder(order) {
 }
 export function errorResponse(c, code, status = 400) {
   return c.json({ error: code.replaceAll('_', ' ').toLowerCase(), code }, status);
+}
+
+export function productIdFor(env,plan){
+ let ids;try{ids=JSON.parse(env.PADDLE_SANDBOX_PRODUCT_IDS||'{}')}catch{throw Error('BILLING_PRODUCT_CONFIG_INVALID')}
+ const id=ids?.[plan.code];if(!/^pro_[a-z0-9]{26}$/.test(id||''))throw Error('BILLING_PRODUCT_CONFIG_INVALID');return id;
+}
+export function regionalItem(plan,price){
+ return {quantity:1,price:{product_id:price.productId,description:'E-Boto '+plan.name+' (one election)',name:'E-Boto '+plan.name,billing_cycle:null,tax_mode:'internal',unit_price:{amount:String(price.amountMinor),currency_code:price.currency},quantity:{minimum:1,maximum:1}}};
+}
+export function previewTotals(tx,price){
+ const totals=tx?.details?.totals;
+ const read=k=>{const n=totals?.[k];if(typeof n!=='string'||!/^\d+$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error('BILLING_PRICE_MISMATCH');return Number(n)};
+ const result={subtotalMinor:read('subtotal'),taxMinor:read('tax'),totalMinor:read('total')};
+ if((totals.currency_code||tx.currency_code)!==price.currency||result.totalMinor!==price.amountMinor||result.subtotalMinor+result.taxMinor!==result.totalMinor||read('discount')!==0)throw Error('BILLING_PRICE_MISMATCH');
+ return result;
+}
+export function completedMatches(tx,order){
+ if(tx.status!=='completed'||!transactionMatchesOrder(tx,order))return false;
+ if(!order.price.version)return true; // legacy webhook compatibility only
+ try{previewTotals(tx,order.price);return tx.details.totals.balance==='0'&&tx.details.totals.credit==='0'}catch{return false}
 }
