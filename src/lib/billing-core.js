@@ -57,6 +57,43 @@ export async function paddleSandboxRequest(env, path, options = {}) {
     stage = 'timeout_initialization';
     const signal = AbortSignal.timeout(12000);
 
+    const probes = {
+  basic: {},
+  method: { method: 'POST' },
+  headers: { method: 'POST', headers },
+  body: { method: 'POST', headers, body },
+  signal: { method: 'POST', headers, body, signal },
+  redirect_error: {
+    method: 'POST',
+    headers,
+    body,
+    signal,
+    redirect: 'error'
+  },
+  redirect_manual: {
+    method: 'POST',
+    headers,
+    body,
+    signal,
+    redirect: 'manual'
+  }
+};
+
+const compatibility = {};
+
+for (const [name, init] of Object.entries(probes)) {
+  try {
+    new Request(url, init);
+    compatibility[name] = 'PASS';
+  } catch (err) {
+    compatibility[name] = err?.name || 'Error';
+  }
+}
+
+console.info(
+  '[PADDLE_REQUEST_COMPATIBILITY]',
+  JSON.stringify(compatibility)
+);
     stage = 'request_construction';
     const request = new Request(url, {
       method: options.method || 'GET',
