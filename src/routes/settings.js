@@ -3,6 +3,8 @@ import {runLegacyArchiveAction,LegacyArchiveError} from "../lib/legacy-test-arch
 import { newElectionId, startElectionBaseline, BaselineError } from "../lib/election-baseline.js";
 import { publishLifecycleProjection } from "../lib/versioned-projection.js";
 import { validElectionId, requireElectionScope } from "../lib/election-scope.js";
+import { createFirestoreBillingStore } from "../lib/billing-firestore.js";
+import { checkElectionEntitlementGate } from "../lib/entitlement-guard.js";
 import { readElectionControl, buildLifecycleCommit, buildControlInitialization, commitAdministrativeMutation } from "../lib/election-control.js";
 import { requireSuperAdmin, requireSuperReauth } from "../middleware/auth.js";
 import { buildSetWrite, firestoreCommit, firestoreCount, firestoreGet, firestoreRunQuery, firestoreSet, rtdbGet, rtdbRemove, rtdbUpdate } from "../lib/firebase.js";
@@ -171,6 +173,10 @@ export function registerSettingsRoutes(app) {
         Object.values(profile).some(value => value.length > 254) ||
         (profile.adminEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.adminEmail))) {
       return c.json({ error: "Enter valid institution, organization and administrator details." }, 400);
+    }
+    if (c.env.BILLING_ENFORCEMENT_MODE === "enforce" && body?.entitlementOrderId) {
+      const gate = await checkElectionEntitlementGate(c.env, createFirestoreBillingStore(c.env), { electionId: String(body.entitlementOrderId), action: "create", authUser: c.get("user") });
+      if (!gate.allowed) return c.json({ error: "A valid election entitlement is required.", code: gate.code }, gate.status || 402);
     }
     if (await firestoreGet(c.env, "settings/electionStatus")) {
       return c.json({ code: "FIRST_SETUP_ALREADY_STARTED", error: "An election already exists. Refresh to resume setup." }, 409);
@@ -356,6 +362,22 @@ export function registerSettingsRoutes(app) {
     const body=await c.req.json().catch(()=>({}));
     try {
       const u=c.get("user");
+      const targetElectionId = String(body.electionId || body.id || '').trim();
+      if (targetElectionId && validElectionId(targetElectionId)) {
+        try {
+          const gate = await checkElectionEntitlementGate(c.env, createFirestoreBillingStore(c.env), {
+            electionId: targetElectionId,
+            action: 'create',
+            authUser: u,
+          });
+          if (!gate.allowed) return c.json({ success: false, code: gate.reason || 'BILLING_ENTITLEMENT_REQUIRED', error: gate.reason }, 402);
+        } catch {
+          if (String(c.env.BILLING_ENFORCEMENT_MODE || 'audit').toLowerCase() === 'enforce') {
+            return c.json({ success: false, code: 'BILLING_GATE_UNAVAILABLE', error: 'BILLING_GATE_UNAVAILABLE' }, 503);
+          }
+          console.warn(JSON.stringify({ event: 'billing_gate_audit_error', route: '/admin/election/new-session', tag: 'new_session_gate' }));
+        }
+      }
       const result=await startElectionBaseline(c.env,body,u?.uid||u?.email);
       invalidate();
       let mirrorUpdated=true;

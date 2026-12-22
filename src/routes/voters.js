@@ -1,4 +1,14 @@
 import { bindingCall, measureBackground } from "../lib/read-telemetry.js";
+import { createFirestoreBillingStore } from "../lib/billing-firestore.js";
+import {
+  checkElectionEntitlementGate,
+  computeCanonicalRequestFingerprint,
+  deriveOperationIdentityAndFingerprint,
+  deriveVoterOperationId,
+  evaluateCapacityPolicy,
+  finalizeVoterCapacityLifecycle,
+  markReservationReconciliationRequired,
+} from "../lib/entitlement-guard.js";
 import { sessionRecord, persistLoginSession } from "../lib/auth-session.js";
 import { authRtdb } from "../lib/auth-rtdb.js";
 import { authState } from "../lib/auth-state.js";
@@ -534,66 +544,216 @@ export function registerVoterRoutes(app) {
 
     const targetGrade = String(parseInt(grade));
     const sectionKey = `${targetGrade}_${section}`;
+    const uniqueNames = Array.from(new Set(names.map((n) => n.toUpperCase().trim()).filter(Boolean)));
+    if (uniqueNames.length === 0) return c.json({ error: "At least one student name is required." }, 400);
+
     const [sectionData, gradePrefix, existingVoters] = await Promise.all([
       getOrGenerateCode(c.env, "section_data", sectionKey),
       getOrGenerateCode(c.env, "grade_prefix", targetGrade),
       firestoreList(c.env, "voters")
     ]);
 
-    const accessCode = sectionData.access_code;
-    const sectionPrefix = sectionData.prefix;
-    const hashedCode = await hashPasswordPBKDF2(accessCode.toUpperCase());
-    const encCode = encryptAccessCode(c.env, accessCode);
-
     const existingByName = new Map();
     for (const v of existingVoters) {
       if (v.name) existingByName.set(String(v.name).toUpperCase().trim(), v);
     }
 
-    const writes = [];
-    let added = 0;
-    let updated = 0;
-
-    for (const rawName of names) {
-      const cleanName = rawName.toUpperCase().trim();
+    // Check protected records BEFORE reserving capacity
+    const newNames = [];
+    const existingNames = [];
+    for (const cleanName of uniqueNames) {
       const existing = existingByName.get(cleanName);
       if (existing) {
-        if (!existing._updateTime || existing.hasVoted === true) return c.json({error:"Protected voter record requires reconciliation."},409);
-        writes.push(
-          buildSetWrite(c.env, `voters/${existing._docId}`, {
-            grade: targetGrade,
-            section,
-            code: hashedCode,
-            codeHash: encCode,
-            updatedAtMs: Date.now()
-          }, {currentDocument:{updateTime:existing._updateTime}})
-        );
-        updated++;
+        if (!existing._updateTime || existing.hasVoted === true) {
+          return c.json({ error: "Protected voter record requires reconciliation." }, 409);
+        }
+        existingNames.push(cleanName);
       } else {
-        const lvn = `${gradePrefix}${sectionPrefix}${crypto.randomInt(1000000, 9999999)}`;
-        const hashedLVN = hashLVN(c.env, lvn);
-        writes.push(
-          buildSetWrite(c.env, `voters/${hashedLVN}`, {
-            lvnEncrypted: encryptLVN(c.env, lvn),
-            lvnLast4: lvn.slice(-4),
-            name: cleanName,
-            nameKey: cleanName,
-            grade: targetGrade,
-            section,
-            code: hashedCode,
-            codeHash: encCode,
-            hasVoted: false,
-            addedAt: new Date().toISOString()
-          }, { merge: false, currentDocument:{exists:false} })
-        );
-        added++;
+        newNames.push(cleanName);
       }
     }
 
-    await commitAdministrativeMutation(c.env, scope, control, writes);
+    const electionId = scope?.electionId || electionConfig?.electionId;
+    const authUser = c.get("user") || null;
+    const envName = String(c.env.BILLING_ENVIRONMENT || "sandbox").toLowerCase();
+    const billingStore = createFirestoreBillingStore(c.env);
+    const idempotencyKey = c.req.header("x-idempotency-key") || await deriveVoterOperationId({
+      environment: envName,
+      institutionId: authUser?.institutionId || "",
+      electionId,
+      grade: targetGrade,
+      section,
+      names: uniqueNames,
+      route: "admin_voters_add",
+    });
+    const requestFingerprint = await computeCanonicalRequestFingerprint({
+      environment: envName,
+      institutionId: authUser?.institutionId || "",
+      electionId,
+      route: "admin_voters_add",
+      operation: "register_voter",
+      grade: targetGrade,
+      section,
+      names: uniqueNames,
+    });
+
+    const billingGate = await checkElectionEntitlementGate(c.env, billingStore, {
+      electionId,
+      action: "register_voter",
+      additionalVoters: newNames.length,
+      idempotencyKey,
+      requestFingerprint,
+      authUser,
+    });
+    if (!billingGate.allowed) {
+      return c.json({ error: "Purchased voter capacity exceeded or entitlement inactive.", code: billingGate.code }, billingGate.status || 402);
+    }
+    const reservedCapacityActive = billingGate.mutated === true && newNames.length > 0;
+    const prefix = String(c.env.BILLING_COLLECTION_PREFIX || "billing_sandbox");
+
+    const accessCode = sectionData.access_code;
+    const sectionPrefix = sectionData.prefix;
+    const hashedCode = await hashPasswordPBKDF2(accessCode.toUpperCase());
+    const encCode = encryptAccessCode(c.env, accessCode);
+
+    const writes = [];
+    let added = 0;
+    let updated = 0;
+    const nowMs = Date.now();
+
+    for (const cleanName of existingNames) {
+      const existing = existingByName.get(cleanName);
+      writes.push(
+        buildSetWrite(c.env, `voters/${existing._docId}`, {
+          grade: targetGrade,
+          section,
+          code: hashedCode,
+          codeHash: encCode,
+          updatedAtMs: nowMs
+        }, { currentDocument: { updateTime: existing._updateTime } })
+      );
+      updated++;
+    }
+    for (const cleanName of newNames) {
+      const lvn = `${gradePrefix}${sectionPrefix}${crypto.randomInt(1000000, 9999999)}`;
+      const hashedLVN = hashLVN(c.env, lvn);
+      writes.push(
+        buildSetWrite(c.env, `voters/${hashedLVN}`, {
+          lvnEncrypted: encryptLVN(c.env, lvn),
+          lvnLast4: lvn.slice(-4),
+          name: cleanName,
+          nameKey: cleanName,
+          grade: targetGrade,
+          section,
+          code: hashedCode,
+          codeHash: encCode,
+          hasVoted: false,
+          addedAt: new Date(nowMs).toISOString()
+        }, { merge: false, currentDocument: { exists: false } })
+      );
+      added++;
+    }
+
+    // Atomic durable mutation evidence (zero PII) written in same Firestore commit
+    const evidenceDocId = `${electionId}_${idempotencyKey}`;
+    writes.push(
+      buildSetWrite(c.env, `mutation_evidence/${evidenceDocId}`, {
+        electionId,
+        idempotencyKey,
+        requestFingerprint,
+        route: "admin_voters_add",
+        status: "COMMITTED",
+        createdCount: added,
+        updatedCount: updated,
+        releasedCount: 0,
+        committedAtMs: nowMs
+      }, { merge: false, currentDocument: { exists: false } })
+    );
+
+    let commitResult;
+    try {
+      commitResult = await commitAdministrativeMutation(c.env, scope, control, writes);
+    } catch (mutErr) {
+      if (reservedCapacityActive) {
+        // HF03 RC3-005: release ONLY on authoritative confirmedNotWritten evidence
+        const isConfirmedFailure = mutErr?.confirmedNotWritten === true;
+        if (isConfirmedFailure) {
+          await finalizeVoterCapacityLifecycle({
+            store: billingStore,
+            collectionPrefix: prefix,
+            electionId,
+            idempotencyKey,
+            confirmedFailed: true,
+            reason: "voter_write_confirmed_failed",
+            mutationEvidence: { route: "admin_voters_add", status: "FAILED", failedCount: added, reason: "precondition_or_conflict" },
+          }).catch(() => {});
+          throw mutErr;
+        }
+        await markReservationReconciliationRequired({
+          store: billingStore,
+          collectionPrefix: prefix,
+          electionId,
+          idempotencyKey,
+          reason: "voter_write_outcome_unknown",
+          mutationEvidence: { route: "admin_voters_add", status: "UNKNOWN", unresolvedCount: added },
+        }).catch(() => {});
+        return c.json({
+          success: false,
+          error: "Voter registration outcome could not be confirmed; reservation retained for reconciliation.",
+          code: "REGISTRATION_OUTCOME_UNKNOWN",
+          operationId: idempotencyKey,
+          capacityStatus: "RECONCILIATION_REQUIRED",
+        }, 503);
+      }
+      throw mutErr;
+    }
+
+    let capacityStatus = reservedCapacityActive ? "COMMITTED" : "NOT_REQUIRED";
+    if (reservedCapacityActive) {
+      try {
+        const fin = await finalizeVoterCapacityLifecycle({
+          store: billingStore,
+          collectionPrefix: prefix,
+          electionId,
+          idempotencyKey,
+          committedCount: added,
+          releasedCount: Math.max(0, newNames.length - added),
+          unresolvedCount: 0,
+          mutationEvidence: {
+            route: "admin_voters_add",
+            evidenceDocId,
+            status: "COMMITTED",
+            createdCount: added,
+            updatedCount: updated,
+            commitTime: commitResult?.commitTime || null,
+          },
+        });
+        capacityStatus = (fin?.status === 200 && fin?.body?.state) ? fin.body.state : "RECONCILIATION_REQUIRED";
+      } catch {
+        capacityStatus = "RECONCILIATION_REQUIRED";
+        await markReservationReconciliationRequired({
+          store: billingStore,
+          collectionPrefix: prefix,
+          electionId,
+          idempotencyKey,
+          reason: "post_write_commit_failed",
+          mutationEvidence: { route: "admin_voters_add", evidenceDocId, status: "COMMITTED", createdCount: added, updatedCount: updated },
+        }).catch(() => {});
+      }
+    }
+
     invalidate("voters:roster");
     await logAdminAction(c, "VOTERS_UPSERT", { grade: targetGrade, section, added, updated });
-    return c.json({ success: true, message: `Processed ${names.length}. Promoted/Updated: ${updated}, New: ${added}`, accessCode });
+    const statusCode = capacityStatus === "RECONCILIATION_REQUIRED" ? 202 : 200;
+    return c.json({
+      success: true,
+      message: `Processed ${uniqueNames.length}. Promoted/Updated: ${updated}, New: ${added}`,
+      accessCode,
+      added,
+      updated,
+      operationId: idempotencyKey,
+      capacityStatus,
+    }, statusCode);
   });
 
   app.get("/admin/voters/reveal-lvn/:id", requireAuth, requireRole("admin"), async (c) => {
@@ -625,6 +785,10 @@ export function registerVoterRoutes(app) {
       return c.json({ error: "Cannot remove a voter that has already voted." }, 409);
     }
     if (!v._updateTime) return c.json({error: "Voter version unavailable."}, 503);
+    const delPolicy = evaluateCapacityPolicy(c.env);
+    if (String(c.env.BILLING_ENFORCEMENT_MODE || "audit").toLowerCase() === "enforce" && !delPolicy.allowed) {
+      return c.json({ error: "Capacity release policy is not configured.", code: delPolicy.code }, 503);
+    }
     const commit = await commitAdministrativeMutation(c.env, scope, control, [buildDeleteWrite(c.env, `voters/${docId}`, {updateTime: v._updateTime})]);
     await publishVoterProjection(c.env, docId, commit.commitTime, { electionId: scope.electionId, deleted: true }).catch(() => {});
     invalidate("voters:roster");
@@ -879,28 +1043,140 @@ export function registerVoterRoutes(app) {
     const encryptedLvn = encryptLVN(c.env, lvn);
     const u = c.get("user");
 
-    await commitAdministrativeMutation(c.env, scope, control, [
-      buildSetWrite(c.env, `voters/${hashedLVN}`, {
-        lvnEncrypted: encryptedLvn,
-        lvnLast4: lvn.slice(-4),
-        name: cleanName,
-        nameKey: cleanName,
-        grade: targetGrade,
-        section: upperSection,
-        code: hashedCode,
-        codeHash: encryptedCode,
-        hasVoted: false,
-        addedAt: new Date().toISOString()
-      }, { merge: false, currentDocument:{exists:false} }),
-      buildSetWrite(c.env, `manual_verifications/${encodeURIComponent(reqId)}`, {
-        status: "APPROVED",
-        approvedBy: u?.email || "admin",
-        approvedAtMs: Date.now(),
-        voterId: hashedLVN,
-        issuedLvnEncrypted: encryptedLvn,
-        issuedAccessCodeEncrypted: encryptedCode
-      }, {currentDocument:{updateTime:data._updateTime}})
-    ]);
+    const electionId = scope?.electionId;
+    const envName = String(c.env.BILLING_ENVIRONMENT || "sandbox").toLowerCase();
+    const billingStore = createFirestoreBillingStore(c.env);
+    const idempotencyKey = c.req.header("x-idempotency-key") || await deriveVoterOperationId({
+      environment: envName,
+      institutionId: u?.institutionId || "",
+      electionId,
+      grade: targetGrade,
+      section: upperSection,
+      names: [cleanName],
+      route: "manual_verification_approve",
+    });
+    const requestFingerprint = await computeCanonicalRequestFingerprint({
+      environment: envName,
+      institutionId: u?.institutionId || "",
+      electionId,
+      route: "manual_verification_approve",
+      operation: "register_voter",
+      grade: targetGrade,
+      section: upperSection,
+      names: [cleanName],
+    });
+    const billingGate = await checkElectionEntitlementGate(c.env, billingStore, {
+      electionId,
+      action: "register_voter",
+      additionalVoters: 1,
+      idempotencyKey,
+      requestFingerprint,
+      authUser: u,
+    });
+    if (!billingGate.allowed) {
+      return c.json({ error: "Purchased voter capacity exceeded or entitlement inactive.", code: billingGate.code }, billingGate.status || 402);
+    }
+    const reservedCapacityActive = billingGate.mutated === true;
+    const prefix = String(c.env.BILLING_COLLECTION_PREFIX || "billing_sandbox");
+    const evidenceDocId = `${electionId}_${idempotencyKey}`;
+    const approveNowMs = Date.now();
+
+    let commitResult;
+    try {
+      commitResult = await commitAdministrativeMutation(c.env, scope, control, [
+        buildSetWrite(c.env, `voters/${hashedLVN}`, {
+          lvnEncrypted: encryptedLvn,
+          lvnLast4: lvn.slice(-4),
+          name: cleanName,
+          nameKey: cleanName,
+          grade: targetGrade,
+          section: upperSection,
+          code: hashedCode,
+          codeHash: encryptedCode,
+          hasVoted: false,
+          addedAt: new Date(approveNowMs).toISOString()
+        }, { merge: false, currentDocument: { exists: false } }),
+        buildSetWrite(c.env, `manual_verifications/${encodeURIComponent(reqId)}`, {
+          status: "APPROVED",
+          approvedBy: u?.email || "admin",
+          approvedAtMs: approveNowMs,
+          voterId: hashedLVN,
+          issuedLvnEncrypted: encryptedLvn,
+          issuedAccessCodeEncrypted: encryptedCode
+        }, { currentDocument: { updateTime: data._updateTime } }),
+        buildSetWrite(c.env, `mutation_evidence/${evidenceDocId}`, {
+          electionId,
+          idempotencyKey,
+          requestFingerprint,
+          route: "manual_verification_approve",
+          status: "COMMITTED",
+          createdCount: 1,
+          updatedCount: 0,
+          releasedCount: 0,
+          committedAtMs: approveNowMs
+        }, { merge: false, currentDocument: { exists: false } })
+      ]);
+    } catch (mutErr) {
+      if (reservedCapacityActive) {
+        // HF03 RC3-005: release ONLY on authoritative confirmedNotWritten evidence
+        const isConfirmedFailure = mutErr?.confirmedNotWritten === true;
+        if (isConfirmedFailure) {
+          await finalizeVoterCapacityLifecycle({
+            store: billingStore,
+            collectionPrefix: prefix,
+            electionId,
+            idempotencyKey,
+            confirmedFailed: true,
+            reason: "manual_verification_confirmed_failed",
+            mutationEvidence: { route: "manual_verification_approve", status: "FAILED", failedCount: 1 },
+          }).catch(() => {});
+          throw mutErr;
+        }
+        await markReservationReconciliationRequired({
+          store: billingStore,
+          collectionPrefix: prefix,
+          electionId,
+          idempotencyKey,
+          reason: "manual_verification_outcome_unknown",
+          mutationEvidence: { route: "manual_verification_approve", status: "UNKNOWN", unresolvedCount: 1 },
+        }).catch(() => {});
+        return c.json({
+          success: false,
+          error: "Approval outcome could not be confirmed; reservation retained for reconciliation.",
+          code: "REGISTRATION_OUTCOME_UNKNOWN",
+          operationId: idempotencyKey,
+          capacityStatus: "RECONCILIATION_REQUIRED",
+        }, 503);
+      }
+      throw mutErr;
+    }
+
+    let capacityStatus = reservedCapacityActive ? "COMMITTED" : "NOT_REQUIRED";
+    if (reservedCapacityActive) {
+      try {
+        const fin = await finalizeVoterCapacityLifecycle({
+          store: billingStore,
+          collectionPrefix: prefix,
+          electionId,
+          idempotencyKey,
+          committedCount: 1,
+          releasedCount: 0,
+          unresolvedCount: 0,
+          mutationEvidence: { route: "manual_verification_approve", evidenceDocId, status: "COMMITTED", createdCount: 1, commitTime: commitResult?.commitTime || null },
+        });
+        capacityStatus = (fin?.status === 200 && fin?.body?.state) ? fin.body.state : "RECONCILIATION_REQUIRED";
+      } catch {
+        capacityStatus = "RECONCILIATION_REQUIRED";
+        await markReservationReconciliationRequired({
+          store: billingStore,
+          collectionPrefix: prefix,
+          electionId,
+          idempotencyKey,
+          reason: "post_write_commit_failed",
+          mutationEvidence: { route: "manual_verification_approve", evidenceDocId, status: "COMMITTED", createdCount: 1 },
+        }).catch(() => {});
+      }
+    }
 
     await logAdminAction(c, "APPROVE_MANUAL_VERIFICATION", { verificationId: reqId, voterId: hashedLVN });
     return c.json({
@@ -910,8 +1186,10 @@ export function registerVoterRoutes(app) {
       grade: targetGrade,
       section: upperSection,
       lvn,
-      accessCode: sectionData.access_code
-    });
+      accessCode: sectionData.access_code,
+      operationId: idempotencyKey,
+      capacityStatus,
+    }, capacityStatus === "RECONCILIATION_REQUIRED" ? 202 : 200);
   });
 
   app.post("/submit-review", requireAuth, async (c) => {

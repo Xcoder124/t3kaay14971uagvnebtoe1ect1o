@@ -94,6 +94,9 @@ export function requireRole(role) {
 export async function requireSuperAdmin(c, next) {
   const user = c.get("user");
   const role = String(user?.role || "").toLowerCase();
+  if (user?.roleExpiresAt != null && (!Number.isFinite(Number(user.roleExpiresAt)) || Date.now() >= Number(user.roleExpiresAt))) {
+    return c.json({ error: "Administrator access has expired.", code: "ADMIN_ACCESS_EXPIRED" }, 403);
+  }
   if (!user || !(role === "superadmin" || role === "super")) {
     await logSecurityEvent(c, "UNAUTHORIZED_SUPERADMIN_ACCESS", { userRole: role || "none", path: c.req.path });
     return c.json({ error: "Forbidden: Super Admin only." }, 403);
@@ -103,6 +106,9 @@ export async function requireSuperAdmin(c, next) {
 
 export async function requireSuperReauth(c, next) {
   const user = c.get("user");
+  if (user?.roleExpiresAt != null && (!Number.isFinite(Number(user.roleExpiresAt)) || Date.now() >= Number(user.roleExpiresAt))) {
+    return c.json({ error: "Administrator access has expired.", code: "ADMIN_ACCESS_EXPIRED" }, 403);
+  }
   if (String(user?.role || "").toLowerCase() !== "superadmin") {
     return c.json({ error: "Only Super Admins can perform this action." }, 403);
   }
@@ -144,7 +150,8 @@ export async function requireAdminKey(c, next) {
   const user = c.get("user");
   const key = c.req.header("x-admin-key") || "";
   const isKeyValid = key && c.env.ADMIN_KEY && timingSafeEqualString(String(key), String(c.env.ADMIN_KEY));
-  const isSuper = String(user?.role || "").toLowerCase() === "superadmin" || user?.admin === true;
+  const roleExpired = user?.roleExpiresAt != null && (!Number.isFinite(Number(user.roleExpiresAt)) || Date.now() >= Number(user.roleExpiresAt));
+  const isSuper = !roleExpired && (String(user?.role || "").toLowerCase() === "superadmin" || user?.admin === true);
   if (!isKeyValid && !isSuper) {
     await logSecurityEvent(c, "ADMIN_KEY_FAILED", { hasKey: !!key, path: c.req.path });
     return c.json({ error: "Forbidden: Invalid admin key or insufficient role privileges." }, 403);

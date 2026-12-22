@@ -450,6 +450,46 @@ export const telemetryRoutes = [
   [
     "POST",
     "/admin/manual-verifications/:id/approve"
+  ],
+  [
+    "GET",
+    "/api/billing/config"
+  ],
+  [
+    "GET",
+    "/api/billing/quote"
+  ],
+  [
+    "GET",
+    "/api/billing/orders"
+  ],
+  [
+    "POST",
+    "/api/billing/orders"
+  ],
+  [
+    "POST",
+    "/api/billing/checkout"
+  ],
+  [
+    "POST",
+    "/api/billing/reconcile"
+  ],
+  [
+    "GET",
+    "/api/billing/orders/:id"
+  ],
+  [
+    "GET",
+    "/api/billing/entitlements"
+  ],
+  [
+    "POST",
+    "/api/billing/entitlements/bind"
+  ],
+  [
+    "POST",
+    "/api/billing/webhooks/paddle"
   ]
 ];
 export function telemetryRoute(method,path) {

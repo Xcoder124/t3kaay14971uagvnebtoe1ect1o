@@ -1,55 +1,172 @@
+// E-Boto Billing HTTP Routes (PAY-ENG-FINAL-001)
+// Security & Reliability Hardened:
+//   - Pre-auth IP rate limit (DO AuthState when available, KV fallback) BEFORE Firebase lookup
+//   - Per-account distributed rate limits separated by operation (quote, checkout, orders, status, bind)
+//   - Streaming body-size caps (readBodyLimited) before JSON parsing or signature checks
+//   - Environment-driven collection namespaces (zero hardcoded billing_sandbox_* or sandbox_paid)
+//   - Durable inbox-first webhook ingress: ZERO Paddle API calls before HTTP 200 ACK
+//   - Bare generic 401 on webhook auth failure (no reason leaked externally)
+//   - Emergency kill switch (BILLING_CHECKOUT_SUSPENDED=true) pauses new orders/checkouts only
+//   - Server-authoritative country, 15m quote TTL, opaque custom_data (no UID in Paddle metadata)
+
 import { buildSetWrite, firestoreCommit, firestoreGet, verifyFirebaseIdToken } from '../lib/firebase.js';
 import { loadRegionalPrice, PRICING_VERSION } from '../lib/regional-pricing.js';
 import { checkRateLimitKV, getClientIp } from '../middleware/auth.js';
+import { authState } from '../lib/auth-state.js';
+import { billingCol, DEFAULT_MAX_WEBHOOK_BYTES, DEFAULT_QUOTE_TTL_MS, validateEnvironmentTuple } from '../lib/billing-env.js';
+import { billingContext, createFirestoreBillingStore } from '../lib/billing-firestore.js';
+import { DISPATCH_STATES, dispatchInboxEvent } from '../lib/billing-queue.js';
+import { createBillingService, HANDLED_WEBHOOK_EVENTS } from '../lib/billing-service.js';
+import { bindEntitlementAtomic, createPricingSnapshotCache, getEntitlementSigningConfig } from '../lib/entitlement-guard.js';
 import {
-  billingConfig, billingPlan, errorResponse, paddleSandboxRequest, priceIdFor,
-  publicOrder, transactionMatchesOrder, verifyPaddleSignature, productIdFor, regionalItem, previewTotals, completedMatches,
-  diagnoseTransactionMismatch, diagnoseCompletedMismatch, extractSettledTotals
+  billingConfig,
+  billingPlan,
+  errorResponse,
+  paddleApiRequest,
+  listPaddleAdjustments,
+  findPaddleOrder,
+  previewTotals,
+  productIdFor,
+  publicOrder,
+  readBodyLimited,
+  regionalItem,
+  sha256Hex,
+  transactionMatchesOrder,
+  verifyPaddleSignatureDetailed,
 } from '../lib/billing-core.js';
 import {
-  DEFAULT_FALLBACK_PAYMENT_CURRENCY,
+  assertMeetsPaddleMinimum,
   assertValidFxMeta,
   buildDualCurrencyPrice,
+  DEFAULT_FALLBACK_PAYMENT_CURRENCY,
   isPaddleSupportedCurrency,
-  resolveOrderPayment
+  resolveOrderPayment,
 } from '../lib/payment-currency.js';
 
-const ORDER_COLLECTION = 'billing_sandbox_orders';
-const EVENT_COLLECTION = 'billing_sandbox_events';
-const ENTITLEMENT_COLLECTION = 'billing_sandbox_entitlements';
 const MAX_BODY = 8192;
 const ts = () => Date.now();
-const isId = s => /^[a-f0-9-]{36}$/i.test(String(s || ''));
-const isPaddleTx = s => /^txn_[a-z0-9]{26}$/.test(String(s || ''));
-const doc = id => `${ORDER_COLLECTION}/${id}`;
-const eventDoc = id => `${EVENT_COLLECTION}/${id}`;
-const entDoc = id => `${ENTITLEMENT_COLLECTION}/${id}`;
+const isId = (s) => /^[a-f0-9-]{36}$/i.test(String(s || ''));
+const isPaddleTx = (s) => /^txn_[a-z0-9]{26}$/.test(String(s || ''));
+const isOrderId = (s) => /^[a-f0-9]{40}$/.test(String(s || '')) || /^pi_[a-f0-9]{32}$/.test(String(s || ''));
+
+function resolvePrefix(env) {
+  const rawMode = String(env?.PADDLE_ENVIRONMENT || 'sandbox').trim().toLowerCase();
+  const mode = rawMode === 'production' ? 'live' : rawMode;
+  const fallback = mode === 'live' ? 'billing_live' : 'billing_sandbox';
+  const configured = String(env?.BILLING_COLLECTION_PREFIX || fallback).trim();
+  return /^[a-z][a-z0-9_]{2,40}$/.test(configured) ? configured : fallback;
+}
+
+function resolveEnvLabel(env) {
+  const rawMode = String(env?.PADDLE_ENVIRONMENT || 'sandbox').trim().toLowerCase();
+  return (rawMode === 'live' || rawMode === 'production') ? 'live' : 'sandbox';
+}
+
+function resolveEntitlementActiveState(env) {
+  return resolveEnvLabel(env) === 'live' ? 'active' : 'sandbox_paid';
+}
+
+function createPaddleProviderAdapter(env) {
+  return {
+    async createTransaction({ currency, amountMinor, productId, planName, customData }) {
+      const items = [{
+        quantity: 1,
+        price: {
+          ...(productId ? { product_id: productId } : {}),
+          description: `E-Boto ${planName || 'Plan'} (one election)`,
+          name: `E-Boto ${planName || 'Plan'}`,
+          billing_cycle: null,
+          tax_mode: 'external',
+          unit_price: {
+            amount: String(amountMinor),
+            currency_code: currency,
+          },
+          quantity: { minimum: 1, maximum: 1 },
+        },
+      }];
+      return paddleApiRequest(env, '/transactions', {
+        method: 'POST',
+        body: {
+          collection_mode: 'automatic',
+          currency_code: currency,
+          items,
+          custom_data: customData,
+        },
+      });
+    },
+    async getTransaction(txId, { includeAddress = true } = {}) {
+      const q = includeAddress ? '?include=address' : '';
+      return paddleApiRequest(env, `/transactions/${txId}${q}`, { timeoutMs: 6000 });
+    },
+    async listAdjustments(txId) {
+      return listPaddleAdjustments(env, txId);
+    },
+    findTransactionByOrderId: orderId => findPaddleOrder(env, orderId),
+  };
+}
+
+/**
+ * Distributed rate limiter preferring the AuthState Durable Object when bound,
+ * with graceful fallback to existing KV/isolate limiter.
+ */
+async function checkBillingLimit(env, bucketKey, maxHits, windowMs) {
+  if (env?.AUTH_STATE) {
+    try {
+      const res = await authState(env, `billing:${bucketKey}`, 'rate', { max: maxHits, windowMs });
+      return { limited: Boolean(res?.limited) };
+    } catch {
+      // Fall through to KV limiter on DO transient failure
+    }
+  }
+  return checkRateLimitKV(env, `billing:${bucketKey}`, maxHits, Math.ceil(windowMs / 1000), { shared: true });
+}
+
+function preAuthIpLimit(maxHits = 30, windowMs = 60_000) {
+  return async (c, next) => {
+    const ip = getClientIp(c) || 'unknown';
+    const rl = await checkBillingLimit(c.env, `ip:${ip}`, maxHits, windowMs);
+    if (rl.limited) return errorResponse(c, 'BILLING_RATE_LIMIT', 429);
+    return next();
+  };
+}
+
+function accountLimit(scope, maxHits = 12, windowMs = 60_000) {
+  return async (c, next) => {
+    const user = c.get('billingCustomer');
+    const id = user?.uid || getClientIp(c) || 'unknown';
+    const rl = await checkBillingLimit(c.env, `${scope}:${id}`, maxHits, windowMs);
+    if (rl.limited) return errorResponse(c, 'BILLING_RATE_LIMIT', 429);
+    return next();
+  };
+}
 
 async function jsonLimited(c) {
-  const length = Number(c.req.header('content-length') || 0);
-  if (length > MAX_BODY) throw new Error('BILLING_BODY_TOO_LARGE');
-  const raw = await c.req.text();
-  if (raw.length > MAX_BODY) throw new Error('BILLING_BODY_TOO_LARGE');
-  try { return JSON.parse(raw); } catch { throw new Error('BILLING_INVALID_JSON'); }
+  const { text } = await readBodyLimited(c.req.raw || c.req, MAX_BODY);
+  try { return JSON.parse(text); } catch { throw new Error('BILLING_INVALID_JSON'); }
 }
+
 async function customer(c, next) {
   const token = String(c.req.header('authorization') || '').match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token) return errorResponse(c, 'BILLING_AUTH_REQUIRED', 401);
   try {
     const u = await verifyFirebaseIdToken(c.env, token);
-    if (!u?.uid || u.disabled || !u.email || u.emailVerified !== true) return errorResponse(c, 'BILLING_VERIFIED_ACCOUNT_REQUIRED', 403);
-    c.set('billingCustomer', { uid: u.uid, email: u.email });
+    if (!u?.uid || u.disabled || !u.email || u.emailVerified !== true) {
+      return errorResponse(c, 'BILLING_VERIFIED_ACCOUNT_REQUIRED', 403);
+    }
+    c.set('billingCustomer', {
+      uid: u.uid,
+      email: u.email,
+      institutionId: u.institutionId || null,
+      authTime: u.authTime ?? u.auth_time ?? null,
+    });
     return next();
-  } catch { return errorResponse(c, 'BILLING_AUTH_INVALID', 401); }
+  } catch {
+    return errorResponse(c, 'BILLING_AUTH_INVALID', 401);
+  }
 }
-async function guardWrites(c, next) {
-  const rl = await checkRateLimitKV(c.env, `billing:${getClientIp(c)}`, 12, 60, { shared: true });
-  if (rl.limited) return errorResponse(c, 'BILLING_RATE_LIMIT', 429);
-  return next();
-}
-// Decode the same Firestore snapshot used for optimistic concurrency.
+
 function decodeValue(v) {
-  if (!v || typeof v !== 'object') throw Error('BILLING_DOCUMENT_INVALID');
+  if (!v || typeof v !== 'object') throw new Error('BILLING_DOCUMENT_INVALID');
   if ('nullValue' in v) return null;
   if ('stringValue' in v) return v.stringValue;
   if ('booleanValue' in v) return v.booleanValue;
@@ -57,16 +174,10 @@ function decodeValue(v) {
   if ('doubleValue' in v) return Number(v.doubleValue);
   if ('mapValue' in v) return Object.fromEntries(Object.entries(v.mapValue.fields || {}).map(([k, x]) => [k, decodeValue(x)]));
   if ('arrayValue' in v) return (v.arrayValue.values || []).map(decodeValue);
-  throw Error('BILLING_DOCUMENT_INVALID');
+  throw new Error('BILLING_DOCUMENT_INVALID');
 }
-const decode = raw => raw ? Object.fromEntries(Object.entries(raw.fields || {}).map(([k, v]) => [k, decodeValue(v)])) : null;
-const quoteDoc = id => 'billing_sandbox_quotes/' + id;
+const decode = (raw) => (raw ? Object.fromEntries(Object.entries(raw.fields || {}).map(([k, v]) => [k, decodeValue(v)])) : null);
 
-/**
- * Fetches a live FX rate for converting an unsupported display currency (e.g. PHP)
- * into a Paddle-supported payment currency (default USD).
- * Never uses hardcoded fallback rates; rejects redirects (Cloudflare Workers safe) and stale quotes.
- */
 export async function loadFxRate(env, fromCurrency, toCurrency = DEFAULT_FALLBACK_PAYMENT_CURRENCY, fetchFn = fetch) {
   const fxUrl = String(env?.BILLING_FX_URL || '').trim();
   if (!fxUrl) throw new Error('BILLING_FX_UNAVAILABLE');
@@ -80,7 +191,7 @@ export async function loadFxRate(env, fromCurrency, toCurrency = DEFAULT_FALLBAC
     method: 'GET',
     headers: { Accept: 'application/json' },
     signal,
-    redirect: 'manual'
+    redirect: 'manual',
   });
 
   if (response.status >= 300 && response.status < 400) {
@@ -112,7 +223,7 @@ export async function loadFxRate(env, fromCurrency, toCurrency = DEFAULT_FALLBAC
     to: toCurrency,
     rate,
     source: payload.source || parsedUrl.hostname,
-    quotedAt
+    quotedAt,
   });
 }
 
@@ -120,12 +231,12 @@ export async function quote(env, planId, country, deps = {}) {
   let stage = 'plan_validation';
   const regionalPriceLoader = deps.loadRegionalPrice || loadRegionalPrice;
   const fxLoader = deps.loadFxRate || loadFxRate;
-  const paddleRequest = deps.paddleSandboxRequest || paddleSandboxRequest;
+  const paddleRequest = deps.paddleSandboxRequest || paddleApiRequest;
   const nowMs = deps.nowMs ?? Date.now();
 
   try {
     const plan = billingPlan(planId);
-    if (!plan) throw Error('BILLING_PLAN_INVALID');
+    if (!plan) throw new Error('BILLING_PLAN_INVALID');
 
     stage = 'regional_pricing';
     const rawPrice = await regionalPriceLoader(planId, country, { env, origin: deps.origin || null });
@@ -138,7 +249,7 @@ export async function quote(env, planId, country, deps = {}) {
         display: freePrice.display,
         payment: freePrice.payment,
         fx: null,
-        preview: null
+        preview: null,
       };
     }
 
@@ -153,16 +264,6 @@ export async function quote(env, planId, country, deps = {}) {
 
     stage = 'billing_configuration';
     billingConfig(env);
-    console.info('[BILLING_CONFIG_CHECK]', JSON.stringify({
-      environment: env.PADDLE_ENVIRONMENT || 'sandbox',
-      apiKeyPresent: Boolean(env.PADDLE_SANDBOX_API_KEY),
-      webhookSecretPresent: Boolean(env.PADDLE_SANDBOX_WEBHOOK_SECRET),
-      clientTokenPresent: Boolean(env.PADDLE_SANDBOX_CLIENT_TOKEN),
-      productIdsPresent: Boolean(env.PADDLE_SANDBOX_PRODUCT_IDS),
-      displayCurrency: price.display.currency,
-      paymentCurrency: price.payment.currency,
-      currencyConverted: price.currencyConverted
-    }));
 
     stage = 'product_resolution';
     price.productId = productIdFor(env, plan);
@@ -176,8 +277,8 @@ export async function quote(env, planId, country, deps = {}) {
         body: {
           items: [regionalItem(plan, price)],
           currency_code: price.payment.currency,
-          address: { country_code: country }
-        }
+          address: { country_code: country },
+        },
       }
     );
 
@@ -188,88 +289,21 @@ export async function quote(env, planId, country, deps = {}) {
       display: price.display,
       payment: price.payment,
       fx: price.fx,
-      preview: previewTotals(result, price)
+      preview: previewTotals(result, price),
     };
-
   } catch (err) {
     console.error('[BILLING_QUOTE_FAILURE]', JSON.stringify({
       stage,
       planId,
       country,
       errorType: err?.name || 'Error',
-      internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '')
-        ? err.message
-        : 'UNCLASSIFIED_ERROR',
-      upstreamStatus: Number.isInteger(err?.status)
-        ? err.status
-        : null,
-      timeoutFunctionAvailable:
-        typeof AbortSignal !== 'undefined' &&
-        typeof AbortSignal.timeout === 'function',
-      fetchAvailable: typeof fetch === 'function',
-      knownRuntimeError:
-        err?.message === 'AbortSignal.timeout is not a function'
-          ? 'ABORT_SIGNAL_TIMEOUT_UNSUPPORTED'
-          : null
+      internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '') ? err.message : 'UNCLASSIFIED_ERROR',
+      upstreamStatus: Number.isInteger(err?.status) ? err.status : null,
     }));
-
     throw err;
   }
 }
 
-async function verifyCompleted(env, tx, order, options = {}) {
-  if (!completedMatches(tx, order)) {
-    console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
-      reason: 'completed_matches_failed',
-      orderId: order?.id || null,
-      txId: tx?.id || null,
-      ...diagnoseCompletedMismatch(tx, order)
-    }));
-    return false;
-  }
-  if (!order.price.version) return true;
-  const embeddedCountry = tx?.address?.country_code;
-  if (typeof embeddedCountry === 'string' && /^[A-Z]{2}$/.test(embeddedCountry)) {
-    const ok = embeddedCountry === order.price.country;
-    if (!ok) {
-      console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
-        reason: 'country_mismatch',
-        orderId: order?.id || null,
-        txId: tx?.id || null,
-        source: 'embedded',
-        txCountry: embeddedCountry,
-        expectedCountry: order.price.country
-      }));
-    }
-    return ok;
-  }
-  if (!/^ctm_[a-z0-9]{26}$/.test(tx.customer_id || '') || !/^add_[a-z0-9]{26}$/.test(tx.address_id || '')) {
-    console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
-      reason: 'missing_customer_or_address',
-      orderId: order?.id || null,
-      txId: tx?.id || null,
-      hasCustomerId: /^ctm_[a-z0-9]{26}$/.test(tx.customer_id || ''),
-      hasAddressId: /^add_[a-z0-9]{26}$/.test(tx.address_id || '')
-    }));
-    return false;
-  }
-  const address = await paddleSandboxRequest(env, '/customers/' + tx.customer_id + '/addresses/' + tx.address_id, options);
-  const ok = address.country_code === order.price.country;
-  if (!ok) {
-    console.error('[BILLING_VERIFY_COMPLETED_MISMATCH]', JSON.stringify({
-      reason: 'country_mismatch',
-      orderId: order?.id || null,
-      txId: tx?.id || null,
-      source: 'address_api',
-      txCountry: address?.country_code || null,
-      expectedCountry: order.price.country
-    }));
-  }
-  return ok;
-}
-function entitlementWrite(env, order, now) {
-  return buildSetWrite(env, entDoc(order.id), { orderId: order.id, uid: order.uid, planId: order.plan.id, maxRegisteredVoters: order.plan.maxVoters, institutionName: order.organizationName, state: 'sandbox_paid', transactionId: order.transactionId, issuedAtMs: now, environment: 'sandbox' }, { merge: false });
-}
 function respondErr(c, err) {
   const code = err?.message || 'BILLING_UNAVAILABLE';
   const map = {
@@ -285,333 +319,526 @@ function respondErr(c, err) {
     BILLING_INVALID_JSON: 400,
     BILLING_SANDBOX_ONLY: 503,
     BILLING_NOT_CONFIGURED: 503,
+    BILLING_CHECKOUT_SUSPENDED: 503,
     BILLING_PRICE_CONFIG_INVALID: 503,
     BILLING_PRICE_NOT_CONFIGURED: 503,
     BILLING_INVALID_PRICE: 503,
     PADDLE_UNEXPECTED_REDIRECT: 502,
-    PADDLE_UPSTREAM_UNAVAILABLE: 502
+    PADDLE_UPSTREAM_UNAVAILABLE: 502,
+    PADDLE_REQUEST_REJECTED: 502,
   };
-  console.error('[BILLING_DIAGNOSTIC]', JSON.stringify({
-    route: c.req.path,
-    method: c.req.method,
-    errorType: err?.name || 'Error',
-    internalCode: /^[A-Z][A-Z0-9_]{2,80}$/.test(code)
-      ? code
-      : 'UNCLASSIFIED_ERROR',
-    upstreamStatus: Number.isInteger(err?.status)
-      ? err.status
-      : null,
-    timestamp: new Date().toISOString()
-  }));
   return errorResponse(c, map[code] ? code : 'BILLING_UNAVAILABLE', map[code] || 503);
 }
-function assertOwned(order, user) { return order && order.uid === user.uid && order.environment === 'sandbox'; }
 
-export function registerBillingRoutes(app) {
-  app.get('/api/billing/config', customer, c => {
+
+// COST-PAY-011: Isolate-scoped shared immutable pricing snapshot cache + in-flight request coalescing.
+// Never caches personalized quoteId, uid, or expiresAt.
+export const pricingSnapshotCache = createPricingSnapshotCache({ ttlMs: 5 * 60 * 1000, maxEntries: 128 });
+const inflightPricingSnapshots = new Map();
+
+export function registerBillingRoutes(app, { cachePricing = true } = {}) {
+  app.use?.('/api/billing/*', async (c, next) => {
+    const env = c.env;
+    c.env = billingContext(env);
+    try { await next(); } finally { c.env = env; }
+  });
+  const docPath = (env, id) => billingCol(resolvePrefix(env), `orders/${id}`);
+  const entPath = (env, id) => billingCol(resolvePrefix(env), `entitlements/${id}`);
+  const quotePath = (env, id) => billingCol(resolvePrefix(env), `quotes/${id}`);
+  const inboxPath = (env, id) => billingCol(resolvePrefix(env), `webhook_inbox/${id}`);
+  const statusView = (order, ent, activeState) => {
+    const view = publicOrder(order);
+    const owned = ent && ent.uid === order.uid && ent.orderId === order.id &&
+      ent.environment === order.environment && ent.institutionId === order.institutionId;
+    if (owned) {
+      view.A_o = ent.A_o;
+      view.B_o = ent.B_o;
+    }
+    const active = Boolean(owned && order.status === 'paid' && ent.state === activeState &&
+      ['AVAILABLE', 'BOUND'].includes(ent.A_o));
+    return { order: view, entitlementActive: active };
+  };
+  const isOwned = (order, user, env) => Boolean(order && order.uid === user.uid && (!order.institutionId || order.institutionId === (user.institutionId || user.uid)) && (order.environment || 'sandbox') === resolveEnvLabel(env));
+
+  app.get('/api/billing/config', preAuthIpLimit(30), customer, (c) => {
     try {
-      billingConfig(c.env);
-      const token = String(c.env.PADDLE_SANDBOX_CLIENT_TOKEN || '');
-      if (!token.startsWith('test_')) return errorResponse(c, 'BILLING_CLIENT_TOKEN_NOT_CONFIGURED', 503);
-      return c.json({ environment: 'sandbox', clientToken: token });
-    } catch (err) { return respondErr(c, err); }
+      const cfg = billingConfig(c.env);
+      const token = cfg.clientToken || '';
+      const expectedPrefix = cfg.environment === 'live' ? 'live_' : 'test_';
+      if (!token.startsWith(expectedPrefix)) {
+        return errorResponse(c, 'BILLING_CLIENT_TOKEN_NOT_CONFIGURED', 503);
+      }
+      return c.json({
+        environment: cfg.environment,
+        clientToken: token,
+        checkoutSuspended: String(c.env.BILLING_CHECKOUT_SUSPENDED || '').toLowerCase() === 'true',
+      });
+    } catch (err) {
+      return respondErr(c, err);
+    }
   });
 
-  // Public catalog from Paddle. Auth is enforced so it cannot be used for uncontrolled price scraping.
-  app.get('/api/billing/quote', customer, guardWrites, async c => {
+  app.get('/api/billing/quote', preAuthIpLimit(30), customer, accountLimit('quote', 15), async (c) => {
+    if (String(c.env.BILLING_CHECKOUT_SUSPENDED || '').toLowerCase() === 'true') {
+      return errorResponse(c, 'BILLING_CHECKOUT_SUSPENDED', 503);
+    }
     try {
-      const input = c.req.query('planId'); const id = /^[0-4]$/.test(input || '') ? Number(input) : NaN;
+      const input = c.req.query('planId');
+      const id = /^[0-4]$/.test(input || '') ? Number(input) : NaN;
       if (!Number.isInteger(id)) return errorResponse(c, 'BILLING_PLAN_INVALID');
       const origin = (() => { try { return new URL(c.req.url).origin; } catch { return null; } })();
-      const rawCountry = String(c.req.query('country') || 'PH').trim().toUpperCase();
-      if (!/^[A-Z]{2}$/.test(rawCountry)) return errorResponse(c, 'BILLING_REGION_INVALID', 400);
       const cfHeader = String(c.req.header('cf-ipcountry') || '').trim().toUpperCase();
       const edgeCountry = /^[A-Z]{2}$/.test(cfHeader) && !['XX', 'T1'].includes(cfHeader) ? cfHeader : null;
-      const result = await quote(c.env, id, rawCountry, { origin });
+      const isLive = resolveEnvLabel(c.env) === 'live';
+      const requestedCountry = String(c.req.query('country') || '').trim().toUpperCase();
+      // Server-authoritative country in live; explicit sandbox override only when not live.
+      const effectiveCountry = isLive
+        ? (edgeCountry || 'PH')
+        : (/^[A-Z]{2}$/.test(requestedCountry) ? requestedCountry : (edgeCountry || 'PH'));
+
+      const envLabel = resolveEnvLabel(c.env);
+      // Validate even warm requests. Scope snapshots to the actual commercial inputs.
+      if (id) billingConfig(c.env);
+      const cacheKey = await sha256Hex(JSON.stringify([id, effectiveCountry, origin,
+        PRICING_VERSION, c.env.BILLING_POLICY_VERSION, c.env.FIREBASE_PROJECT_ID,
+        c.env.BILLING_FX_URL, c.env.BILLING_PPP_URL, c.env.PADDLE_FALLBACK_PAYMENT_CURRENCY,
+        id ? productIdFor(c.env, billingPlan(id)) : null]));
+      let result = cachePricing ? pricingSnapshotCache.get(envLabel, cacheKey) : await quote(c.env, id, effectiveCountry, { origin });
+      if (!result) {
+        const coalesceKey = `${envLabel}:${cacheKey}`;
+        let pending = inflightPricingSnapshots.get(coalesceKey);
+        if (!pending) {
+          pending = Promise.resolve().then(() => quote(c.env, id, effectiveCountry, { origin }))
+            .then((snap) => {
+              pricingSnapshotCache.set(envLabel, cacheKey, snap);
+              return snap;
+            })
+            .finally(() => inflightPricingSnapshots.delete(coalesceKey));
+          inflightPricingSnapshots.set(coalesceKey, pending);
+        }
+        result = await pending;
+      }
       const quoteId = crypto.randomUUID().replaceAll('-', '');
-      const expiresAt = new Date(ts() + 15 * 60 * 1000).toISOString();
-      const record = { ...result, uid: c.get('billingCustomer').uid, expiresAt, environment: 'sandbox', consumed: false };
-      await firestoreCommit(c.env, [buildSetWrite(c.env, quoteDoc(quoteId), record, { merge: false, currentDocument: { exists: false } })]);
-      return c.json({ ...result, quoteId, expiresAt, edgeCountry, environment: 'sandbox' });
-    } catch (err) { return respondErr(c, err); }
+      const expiresAt = new Date(ts() + DEFAULT_QUOTE_TTL_MS).toISOString();
+      const record = {
+        ...result,
+        uid: c.get('billingCustomer').uid,
+        expiresAt,
+        environment: resolveEnvLabel(c.env),
+        consumed: false,
+      };
+      await firestoreCommit(c.env, [
+        buildSetWrite(c.env, quotePath(c.env, quoteId), record, { merge: false, currentDocument: { exists: false } }),
+      ]);
+      return c.json({ ...result, quoteId, expiresAt, edgeCountry, country: effectiveCountry, environment: resolveEnvLabel(c.env) });
+    } catch (err) {
+      return respondErr(c, err);
+    }
   });
 
-  app.post('/api/billing/orders', customer, guardWrites, async c => {
+  // Cross-device order & entitlement discovery (indexed query on uid)
+  app.get('/api/billing/orders', preAuthIpLimit(30), customer, accountLimit('list_orders', 20), async (c) => {
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const service = createBillingService({
+        store,
+        provider: createPaddleProviderAdapter(c.env),
+        env: c.env,
+      });
+      const res = await service.listUserOrders({
+        authUser: c.get('billingCustomer'),
+        limit: Number(c.req.query('limit') || 25),
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  app.post('/api/billing/orders', preAuthIpLimit(20), customer, accountLimit('create_order', 12), async (c) => {
+    if (String(c.env.BILLING_CHECKOUT_SUSPENDED || '').toLowerCase() === 'true') {
+      return errorResponse(c, 'BILLING_CHECKOUT_SUSPENDED', 503);
+    }
     let body;
     try { body = await jsonLimited(c); } catch (err) { return respondErr(c, err); }
     const planId = body?.planId;
     const organizationName = String(body?.organizationName || '').trim();
     const idempotencyKey = String(body?.idempotencyKey || '');
-    if (!billingPlan(planId) || organizationName.length < 3 || organizationName.length > 140 || !/^[\p{L}\p{M}\p{N} _.'&()\-/]+$/u.test(organizationName) || !isId(idempotencyKey)) {
+    if (
+      !billingPlan(planId)
+      || organizationName.length < 3
+      || organizationName.length > 140
+      || !/^[\p{L}\p{M}\p{N} _.'&()\-/]+$/u.test(organizationName)
+      || !isId(idempotencyKey)
+    ) {
       return errorResponse(c, 'BILLING_ORDER_INVALID');
     }
     const user = c.get('billingCustomer');
-    // Namespace request keys by user identity. Firestore create precondition prevents duplicate orders.
-    const id = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${user.uid}:${idempotencyKey}`))
-      .then(bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40));
-    const path = doc(id);
+    const id = (await sha256Hex(`${user.uid}:${idempotencyKey}`)).slice(0, 40);
+    const path = docPath(c.env, id);
+    const envLabel = resolveEnvLabel(c.env);
     try {
       const existing = await firestoreGet(c.env, path);
       if (existing) {
-        if (!assertOwned(existing, user) || existing.plan.id !== planId || existing.organizationName !== organizationName || existing.quoteId !== body.quoteId) return errorResponse(c, 'BILLING_IDEMPOTENCY_CONFLICT', 409);
+        if (!isOwned(existing, user, c.env) || existing.plan.id !== planId || existing.organizationName !== organizationName || existing.quoteId !== body.quoteId) {
+          return errorResponse(c, 'BILLING_IDEMPOTENCY_CONFLICT', 409);
+        }
         return c.json({ order: publicOrder(existing) });
       }
       const quoteId = body?.quoteId;
-      if (!/^[a-f0-9]{32}$/.test(quoteId || '')) throw Error('BILLING_QUOTE_EXPIRED');
-      const snapshot = await firestoreGet(c.env, quoteDoc(quoteId), { raw: true });
+      if (!/^[a-f0-9]{32}$/.test(quoteId || '')) throw new Error('BILLING_QUOTE_EXPIRED');
+      const snapshot = await firestoreGet(c.env, quotePath(c.env, quoteId), { raw: true });
       const q = decode(snapshot);
-      if (!snapshot || !q || q.uid !== user.uid || q.environment !== 'sandbox' || q.plan.id !== planId || q.consumed || (planId !== 0 && q.price?.version !== PRICING_VERSION) || !(Date.parse(q.expiresAt) > ts())) throw Error('BILLING_QUOTE_EXPIRED');
+      if (
+        !snapshot || !q
+        || q.uid !== user.uid
+        || q.environment !== envLabel
+        || q.plan.id !== planId
+        || q.consumed
+        || (planId !== 0 && q.price?.version !== PRICING_VERSION)
+        || !(Date.parse(q.expiresAt) > ts())
+      ) {
+        throw new Error('BILLING_QUOTE_EXPIRED');
+      }
       const { plan, price, preview, expiresAt } = q;
       const now = ts();
       const order = {
         id,
+        orderId: id,
         quoteId,
         preview,
         expiresAt,
         uid: user.uid,
-        email: user.email,
+        institutionId: user.institutionId || user.uid,
         plan,
         price,
         display: q.display || price?.display || null,
         payment: q.payment || price?.payment || null,
         fx: q.fx || price?.fx || null,
         organizationName,
-        environment: 'sandbox',
+        tier: plan.id,
+        maxRegisteredVoters: plan.maxVoters,
+        countryCode: price.country,
+        productId: price.productId || null,
+        paymentAmountMinor: (q.payment || price.payment)?.amountMinor,
+        paymentCurrency: (q.payment || price.payment)?.currency,
+        environment: envLabel,
         status: plan.id === 0 ? 'free_pending_review' : 'created',
+        P_o: 'UNPAID',
+        A_o: 'NOT_ISSUED',
+        B_o: 'UNBOUND',
+        R_o: 'NONE',
         createdAtMs: now,
-        updatedAtMs: now
+        updatedAtMs: now,
       };
       await firestoreCommit(c.env, [
         buildSetWrite(c.env, path, order, { merge: false, currentDocument: { exists: false } }),
-        buildSetWrite(c.env, quoteDoc(quoteId), { consumed: true }, { currentDocument: { updateTime: snapshot.updateTime } })
+        buildSetWrite(c.env, quotePath(c.env, quoteId), { consumed: true }, { currentDocument: { updateTime: snapshot.updateTime } }),
       ]);
       return c.json({ order: publicOrder(order) }, 201);
     } catch (err) {
-      // A competing retry may already have committed; never return someone else's order.
       const existing = await firestoreGet(c.env, path).catch(() => null);
-      if (existing && assertOwned(existing, user) && existing.plan.id === planId && existing.organizationName === organizationName && existing.quoteId === body.quoteId) return c.json({ order: publicOrder(existing) });
+      if (existing && isOwned(existing, user, c.env) && existing.plan.id === planId && existing.organizationName === organizationName && existing.quoteId === body.quoteId) {
+        return c.json({ order: publicOrder(existing) });
+      }
       return respondErr(c, err);
     }
   });
 
-  app.post('/api/billing/checkout', customer, guardWrites, async c => {
+  app.post('/api/billing/checkout', preAuthIpLimit(20), customer, accountLimit('checkout', 10), async (c) => {
+    if (String(c.env.BILLING_CHECKOUT_SUSPENDED || '').toLowerCase() === 'true') {
+      return errorResponse(c, 'BILLING_CHECKOUT_SUSPENDED', 503);
+    }
     let body;
     try { body = await jsonLimited(c); } catch (err) { return respondErr(c, err); }
     const id = body?.orderId;
-    if (!/^[a-f0-9]{40}$/.test(String(id || ''))) return errorResponse(c, 'BILLING_ORDER_INVALID');
+    if (!isOrderId(id)) return errorResponse(c, 'BILLING_ORDER_INVALID');
     const user = c.get('billingCustomer');
+    const envLabel = resolveEnvLabel(c.env);
     try {
-      const raw = await firestoreGet(c.env, doc(id), { raw: true });
+      const raw = await firestoreGet(c.env, docPath(c.env, id), { raw: true });
       const order = decode(raw);
-      if (!raw || !assertOwned(order, user)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      if (!raw || !isOwned(order, user, c.env)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
       if (order.plan.id === 0) return errorResponse(c, 'BILLING_FREE_PLAN_NO_CHECKOUT', 409);
-      if (order.status === 'paid') return errorResponse(c, 'BILLING_ALREADY_PAID', 409);
-      if (['created', 'checkout_ready'].includes(order.status) && order.price.version !== PRICING_VERSION) return errorResponse(c, 'BILLING_QUOTE_EXPIRED', 409);
-      if (order.transactionId && order.status === 'checkout_ready') return c.json({ order: publicOrder(order), transactionId: order.transactionId, checkoutUrl: order.checkoutUrl || null });
-      // Paddle does not guarantee client-supplied idempotency keys. Never blindly recreate
-      // a transaction if the first create request timed out after Paddle accepted it.
-      if (order.status === 'checkout_pending') return errorResponse(c, 'BILLING_CHECKOUT_RECONCILIATION_REQUIRED', 409);
+      if (order.status === 'paid' || order.P_o === 'PAID') return errorResponse(c, 'BILLING_ALREADY_PAID', 409);
+      if (['created', 'checkout_ready'].includes(order.status) && order.price?.version !== PRICING_VERSION) {
+        return errorResponse(c, 'BILLING_QUOTE_EXPIRED', 409);
+      }
+      if (order.transactionId && order.status === 'checkout_ready') {
+        // Verify transaction eligibility before reusing
+        const liveTx = await paddleApiRequest(c.env, `/transactions/${order.transactionId}`, { timeoutMs: 5000 });
+        if (!transactionMatchesOrder(liveTx, order, { requireBoundTxId: true })) throw new Error('BILLING_ORDER_MISMATCH');
+        if (liveTx && ['completed', 'paid'].includes(String(liveTx.status).toLowerCase())) {
+          return errorResponse(c, 'BILLING_ALREADY_PAID', 409);
+        }
+        if (liveTx && String(liveTx.status).toLowerCase() === 'canceled') {
+          return errorResponse(c, 'BILLING_ORDER_NOT_PAYABLE', 409);
+        }
+        return c.json({ order: publicOrder(order), transactionId: order.transactionId, checkoutUrl: order.checkoutUrl || null });
+      }
+      if (order.status === 'checkout_pending' || order.R_o === 'CHECKOUT_RECONCILIATION_REQUIRED') {
+        return errorResponse(c, 'BILLING_CHECKOUT_RECONCILIATION_REQUIRED', 409);
+      }
       if (order.status !== 'created') return errorResponse(c, 'BILLING_ORDER_NOT_PAYABLE', 409);
-      if (!order.price.version || !(Date.parse(order.expiresAt) > ts())) {
-        await firestoreCommit(c.env, [buildSetWrite(c.env, doc(id), { status: 'expired', updatedAtMs: ts() }, { currentDocument: { updateTime: raw.updateTime } })]);
+      if (!order.price?.version || !(Date.parse(order.expiresAt) > ts())) {
+        await firestoreCommit(c.env, [
+          buildSetWrite(c.env, docPath(c.env, id), { status: 'expired', updatedAtMs: ts() }, { currentDocument: { updateTime: raw.updateTime } }),
+        ]);
         return errorResponse(c, 'BILLING_QUOTE_EXPIRED', 409);
       }
       const payment = resolveOrderPayment(order);
       if (!isPaddleSupportedCurrency(payment.currency)) {
         return errorResponse(c, 'BILLING_UNSUPPORTED_PAYMENT_CURRENCY', 503);
       }
+      const minCheck = assertMeetsPaddleMinimum(payment.amountMinor, payment.currency);
+      if (!minCheck.ok) {
+        return errorResponse(c, 'BILLING_INVALID_PRICE', 503);
+      }
       const now = ts();
-      await firestoreCommit(c.env, [buildSetWrite(c.env, doc(id), { status: 'checkout_pending', updatedAtMs: now },
-        { currentDocument: { updateTime: raw.updateTime } })]);
-      const tx = await paddleSandboxRequest(c.env, '/transactions', {
-        method: 'POST',
-        body: {
-          collection_mode: 'automatic',
-          currency_code: payment.currency,
-          items: [regionalItem(order.plan, order.price)],
-          custom_data: { eboto_order_id: id, eboto_uid: user.uid, eboto_plan: order.plan.code, eboto_environment: 'sandbox' }
+      await firestoreCommit(c.env, [
+        buildSetWrite(c.env, docPath(c.env, id), { status: 'checkout_pending', R_o: 'CHECKOUT_RECONCILIATION_REQUIRED', checkoutPendingSinceMs: now, updatedAtMs: now },
+          { currentDocument: { updateTime: raw.updateTime } }),
+      ]);
+      // Data minimization: send ONLY opaque orderId + environment in Paddle custom_data
+      let tx;
+      try {
+        tx = await paddleApiRequest(c.env, '/transactions', {
+          method: 'POST',
+          body: {
+            collection_mode: 'automatic',
+            currency_code: payment.currency,
+            items: [regionalItem(order.plan, order.price)],
+            custom_data: { orderId: id, environment: envLabel },
+          },
+        });
+      } catch (createErr) {
+        // Release immediately on definite 4xx rejection; otherwise lock for reconciliation
+        if (createErr?.isDefiniteRejection) {
+          const locked = await firestoreGet(c.env, docPath(c.env, id), { raw: true }).catch(() => null);
+          if (decode(locked)?.status === 'checkout_pending' && !decode(locked).transactionId) {
+            await firestoreCommit(c.env, [
+              buildSetWrite(c.env, docPath(c.env, id), { status: 'created', R_o: 'NONE', checkoutPendingSinceMs: null, updatedAtMs: ts() },
+                { currentDocument: { updateTime: locked.updateTime } }),
+            ]).catch(() => {});
+          }
         }
-      });
+        throw createErr;
+      }
       if (!transactionMatchesOrder(tx, order)) throw new Error('PADDLE_TRANSACTION_MISMATCH');
-      // Durable transaction link. Webhook may arrive early; webhook retries are safe until this link exists.
-      const locked = await firestoreGet(c.env, doc(id), { raw: true });
-      if (decode(locked)?.status !== 'checkout_pending') throw Error('BILLING_ORDER_MISMATCH');
-      await firestoreCommit(c.env, [buildSetWrite(c.env, doc(id),
-        { transactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', updatedAtMs: ts() }, { currentDocument: { updateTime: locked.updateTime } })]);
-      const updated = { ...order, transactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', updatedAtMs: ts() };
+      const locked = await firestoreGet(c.env, docPath(c.env, id), { raw: true });
+      if (decode(locked)?.status !== 'checkout_pending') throw new Error('BILLING_ORDER_MISMATCH');
+      await firestoreCommit(c.env, [
+        buildSetWrite(c.env, docPath(c.env, id),
+          { transactionId: tx.id, paddleTransactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', R_o: 'NONE', updatedAtMs: ts() },
+          { currentDocument: { updateTime: locked.updateTime } }),
+      ]);
+      const updated = { ...order, transactionId: tx.id, checkoutUrl: tx.checkout?.url || null, status: 'checkout_ready', R_o: 'NONE', updatedAtMs: ts() };
       return c.json({ order: publicOrder(updated), transactionId: tx.id, checkoutUrl: tx.checkout?.url || null });
-    } catch (err) { return respondErr(c, err); }
+    } catch (err) {
+      if (['FAILED_PRECONDITION','ABORTED','ALREADY_EXISTS'].includes(err?.status)) {
+        return errorResponse(c, 'BILLING_CHECKOUT_RECONCILIATION_REQUIRED', 409);
+      }
+      return respondErr(c, err);
+    }
   });
 
-  app.post('/api/billing/reconcile', customer, guardWrites, async c => {
-    let id;
+  app.post('/api/billing/reconcile', preAuthIpLimit(20), customer, accountLimit('reconcile', 15), async (c) => {
     try {
       const body = await jsonLimited(c);
-      id = body?.orderId;
-      if (!/^[a-f0-9]{40}$/.test(id || '')) return errorResponse(c, 'BILLING_ORDER_INVALID');
-      const raw = await firestoreGet(c.env, doc(id), { raw: true }), order = decode(raw);
-      if (!raw || !assertOwned(order, c.get('billingCustomer'))) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      const id = body?.orderId;
+      if (!isOrderId(id)) return errorResponse(c, 'BILLING_ORDER_INVALID');
+      const raw = await firestoreGet(c.env, docPath(c.env, id), { raw: true });
+      const order = decode(raw);
+      const user = c.get('billingCustomer');
+      if (!raw || !isOwned(order, user, c.env)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      const activeState = resolveEntitlementActiveState(c.env);
       if (order.status === 'paid') {
-        const entitlement = await firestoreGet(c.env, entDoc(id));
-        return c.json({ order: publicOrder(order), entitlementActive: entitlement?.state === 'sandbox_paid' });
+        const entitlement = await firestoreGet(c.env, entPath(c.env, id));
+        return c.json(statusView(order, entitlement, activeState));
       }
-      if (!order.price.version || !isPaddleTx(order.transactionId) || !['checkout_ready', 'checkout_pending', 'payment_failed'].includes(order.status)) {
+      if (!order.price?.version || !isPaddleTx(order.transactionId) || !['checkout_ready', 'checkout_pending', 'payment_failed'].includes(order.status)) {
         return c.json({ order: publicOrder(order) });
       }
-      const tx = await paddleSandboxRequest(c.env, `/transactions/${order.transactionId}?include=address`, { timeoutMs: 6000 });
-      const [verified, adjustments] = await Promise.all([
-        verifyCompleted(c.env, tx, order, { timeoutMs: 5000 }),
-        paddleSandboxRequest(c.env, '/adjustments?transaction_id=' + order.transactionId, { timeoutMs: 5000 })
-      ]);
-      if (!verified) return c.json({ order: publicOrder(order) });
-      // Refuse to grant on any adjustment; signed refund handling remains authoritative.
-      if (!Array.isArray(adjustments) || adjustments.length) return c.json({ order: publicOrder(order) });
-      const now = ts();
-      const settledTotals = extractSettledTotals(tx);
-      const paidPatch = { status: 'paid', updatedAtMs: now, ...(settledTotals ? { settledTotals } : {}) };
-      try {
-        await firestoreCommit(c.env, [
-          buildSetWrite(c.env, doc(id), paidPatch, { currentDocument: { updateTime: raw.updateTime } }),
-          entitlementWrite(c.env, order, now)
-        ]);
-        return c.json({ order: publicOrder({ ...order, ...paidPatch }), entitlementActive: true });
-      } catch (commitErr) {
-        // Webhook may have concurrently committed the same order as paid; re-read instead of failing.
-        const [latestOrder, latestEnt] = await Promise.all([
-          firestoreGet(c.env, doc(id)).catch(() => null),
-          firestoreGet(c.env, entDoc(id)).catch(() => null)
-        ]);
-        if (latestOrder && assertOwned(latestOrder, c.get('billingCustomer')) && latestOrder.status === 'paid') {
-          return c.json({ order: publicOrder(latestOrder), entitlementActive: latestEnt?.state === 'sandbox_paid' });
-        }
-        throw commitErr;
-      }
-    } catch (err) { return respondErr(c, err); }
+      const tx = await paddleApiRequest(c.env, `/transactions/${order.transactionId}?include=address`, { timeoutMs: 6000 });
+      if (tx?.status !== 'completed') return c.json({ order: publicOrder(order) });
+      const provider = createPaddleProviderAdapter(c.env);
+      const adjustments = await provider.listAdjustments(order.transactionId);
+      const store = createFirestoreBillingStore(c.env);
+      const service = createBillingService({ store, provider, env: c.env });
+      await service.reconcileOrder(id, order.transactionId, tx, adjustments);
+      const latest = await store.get(billingCol(resolvePrefix(c.env), 'orders'), id);
+      if (!isOwned(latest, user, c.env)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      const entitlement = await firestoreGet(c.env, entPath(c.env, id));
+      return c.json(statusView(latest, entitlement, activeState));
+    } catch (err) {
+      return respondErr(c, err);
+    }
   });
 
-  app.get('/api/billing/orders/:id', customer, async c => {
+  app.get('/api/billing/orders/:id', preAuthIpLimit(30), customer, accountLimit('status', 30), async (c) => {
     const id = c.req.param('id');
-    if (!/^[a-f0-9]{40}$/.test(id)) return errorResponse(c, 'BILLING_ORDER_INVALID');
+    if (!isOrderId(id)) return errorResponse(c, 'BILLING_ORDER_INVALID');
     try {
-      const order = await firestoreGet(c.env, doc(id));
-      if (!assertOwned(order, c.get('billingCustomer'))) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      const order = await firestoreGet(c.env, docPath(c.env, id));
+      if (!isOwned(order, c.get('billingCustomer'), c.env)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      const activeState = resolveEntitlementActiveState(c.env);
       if (order.status === 'paid') {
-        const entitlement = await firestoreGet(c.env, entDoc(id));
-        return c.json({ order: publicOrder(order), entitlementActive: entitlement?.state === 'sandbox_paid' });
+        const entitlement = await firestoreGet(c.env, entPath(c.env, id));
+        return c.json(statusView(order, entitlement, activeState));
       }
       return c.json({ order: publicOrder(order) });
-    } catch (err) { return respondErr(c, err); }
-  });
-
-  app.get('/api/billing/entitlements', customer, async c => {
-    const orderId = c.req.query('orderId');
-    if (!/^[a-f0-9]{40}$/.test(String(orderId || ''))) return errorResponse(c, 'BILLING_ORDER_INVALID');
-    try {
-      const order = await firestoreGet(c.env, doc(orderId));
-      if (!assertOwned(order, c.get('billingCustomer'))) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
-      const entitlement = await firestoreGet(c.env, entDoc(orderId));
-      return c.json({
-        active: order.status === 'paid' && entitlement?.state === 'sandbox_paid',
-        sandbox: true,
-        entitlement: order.status === 'paid' && entitlement?.state === 'sandbox_paid' ? { orderId, plan: order.plan, state: entitlement.state, issuedAtMs: entitlement.issuedAtMs } : null
-      });
-    } catch (err) { return respondErr(c, err); }
-  });
-
-  // In Paddle, the webhook (not the browser redirect) is the only successful-payment authority.
-  app.post('/api/billing/webhooks/paddle', async c => {
-    try { billingConfig(c.env); } catch { return errorResponse(c, 'BILLING_NOT_CONFIGURED', 503); }
-    if (Number(c.req.header('content-length') || 0) > 512000) return errorResponse(c, 'BILLING_BODY_TOO_LARGE', 413);
-    const raw = await c.req.text();
-    if (raw.length > 512000 || !await verifyPaddleSignature(raw, c.req.header('paddle-signature'), c.env.PADDLE_SANDBOX_WEBHOOK_SECRET)) {
-      return errorResponse(c, 'BILLING_WEBHOOK_INVALID', 401);
+    } catch (err) {
+      return respondErr(c, err);
     }
-    let event;
-    try { event = JSON.parse(raw); } catch { return errorResponse(c, 'BILLING_INVALID_JSON'); }
-    const eventId = String(event?.event_id || '');
-    const eventType = String(event?.event_type || '');
-    if (!/^evt_[a-z0-9]{26}$/.test(eventId) || !eventType) return errorResponse(c, 'BILLING_WEBHOOK_INVALID');
-    // Ignore unrelated events, but still record them? Avoid writes for unrelated event volume.
-    if (!['transaction.completed', 'transaction.canceled', 'transaction.past_due', 'adjustment.updated'].includes(eventType)) return c.json({ ok: true, ignored: true });
-    let webhookStage = 'prefetch';
+  });
+
+  app.get('/api/billing/entitlements', preAuthIpLimit(30), customer, accountLimit('status', 30), async (c) => {
+    const orderId = c.req.query('orderId');
+    if (!isOrderId(orderId)) return errorResponse(c, 'BILLING_ORDER_INVALID');
     try {
-      const eventTxId = eventType.startsWith('adjustment.') ? event?.data?.transaction_id : event?.data?.id;
-      if (!isPaddleTx(eventTxId)) return errorResponse(c, 'BILLING_WEBHOOK_INVALID');
-      // Use webhook custom_data only as a prefetch hint; always validate against Paddle's authoritative tx.
-      const hintOrderId = event?.data?.custom_data?.eboto_order_id;
-      const hasHintOrder = /^[a-f0-9]{40}$/.test(String(hintOrderId || ''));
-      const [existingEvent, tx, hintedOrderRaw] = await Promise.all([
-        firestoreGet(c.env, eventDoc(eventId)),
-        paddleSandboxRequest(c.env, `/transactions/${eventTxId}?include=address`, { timeoutMs: 4500 }),
-        hasHintOrder ? firestoreGet(c.env, doc(hintOrderId), { raw: true }) : Promise.resolve(null)
-      ]);
-      if (existingEvent) return c.json({ ok: true, duplicate: true });
-      const orderId = tx?.custom_data?.eboto_order_id;
-      if (!/^[a-f0-9]{40}$/.test(String(orderId || ''))) return c.json({ ok: true, ignored: true });
-      webhookStage = 'order_lookup';
-      const orderRaw = hasHintOrder && hintOrderId === orderId && hintedOrderRaw
-        ? hintedOrderRaw
-        : await firestoreGet(c.env, doc(orderId), { raw: true });
-      const order = decode(orderRaw);
-      const txMatches = order ? transactionMatchesOrder(tx, order) : false;
-      if (!order || !orderRaw || !txMatches || order.transactionId !== tx.id || order.environment !== 'sandbox') {
-        console.error('[BILLING_WEBHOOK_ORDER_MISMATCH]', JSON.stringify({
+      const order = await firestoreGet(c.env, docPath(c.env, orderId));
+      if (!isOwned(order, c.get('billingCustomer'), c.env)) return errorResponse(c, 'BILLING_ORDER_NOT_FOUND', 404);
+      const entitlement = await firestoreGet(c.env, entPath(c.env, orderId));
+      const activeState = resolveEntitlementActiveState(c.env);
+      const active = statusView(order, entitlement, activeState).entitlementActive;
+      return c.json({
+        active,
+        sandbox: resolveEnvLabel(c.env) === 'sandbox',
+        entitlement: active ? {
+          orderId,
+          plan: order.plan,
+          state: entitlement.state,
+          A_o: entitlement.A_o || 'AVAILABLE',
+          B_o: entitlement.B_o || 'UNBOUND',
+          boundElectionId: entitlement.boundElectionId || null,
+          maxRegisteredVoters: entitlement.maxRegisteredVoters,
+          issuedAtMs: entitlement.issuedAtMs,
+        } : null,
+      });
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  app.post('/api/billing/entitlements/bind', preAuthIpLimit(20), customer, accountLimit('bind', 10), async (c) => {
+    let body;
+    try { body = await jsonLimited(c); } catch (err) { return respondErr(c, err); }
+    const entitlementId = String(body?.entitlementId || body?.orderId || '').trim();
+    const electionId = String(body?.electionId || '').trim();
+    if (!isOrderId(entitlementId) || !/^[A-Za-z0-9_-]{3,80}$/.test(electionId)) {
+      return errorResponse(c, 'BILLING_BIND_INVALID', 400);
+    }
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const res = await bindEntitlementAtomic({
+        store,
+        collectionPrefix: resolvePrefix(c.env),
+        authUser: c.get('billingCustomer'),
+        entitlementId,
+        electionId,
+        ...(() => {
+          const sigCfg = getEntitlementSigningConfig(c.env);
+          return {
+            signingSecret: sigCfg.signingSecret,
+            keyMap: sigCfg.keyMap,
+            requireSigningConfig: String(c.env.BILLING_ENFORCEMENT_MODE || 'audit').toLowerCase() === 'enforce',
+          };
+        })(),
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  /**
+   * Durable Inbox-First Paddle Webhook Ingress.
+   * ZERO external Paddle API calls before HTTP 200 ACK.
+   * Enforces streaming UTF-8 byte cap, multi-h1 signature verification,
+   * and returns bare generic 401 on any auth failure.
+   */
+  app.post('/api/billing/webhooks/paddle', async (c) => {
+    let envCfg;
+    try {
+      envCfg = validateEnvironmentTuple(c.env);
+      if (!envCfg.ok) return errorResponse(c, 'BILLING_NOT_CONFIGURED', 503);
+    } catch {
+      return errorResponse(c, 'BILLING_NOT_CONFIGURED', 503);
+    }
+
+    let raw;
+    try {
+      const limited = await readBodyLimited(c.req.raw || c.req, DEFAULT_MAX_WEBHOOK_BYTES);
+      raw = limited.text;
+    } catch {
+      return errorResponse(c, 'BILLING_BODY_TOO_LARGE', 413);
+    }
+
+    const sig = await verifyPaddleSignatureDetailed({
+      rawBody: raw,
+      signatureHeader: c.req.header('paddle-signature'),
+      webhookSecret: envCfg.webhookSecret,
+      toleranceSec: envCfg.webhookToleranceSec,
+    });
+    if (!sig.ok) {
+      console.warn(JSON.stringify({ event: 'billing_webhook_rejected', reason: sig.reason }));
+      return c.json({ error: 'unauthorized' }, 401);
+    }
+
+    let event;
+    try { event = JSON.parse(raw); } catch { return errorResponse(c, 'BILLING_INVALID_JSON', 400); }
+    const eventId = String(event?.event_id || '').trim();
+    const eventType = String(event?.event_type || '').trim();
+    if (!/^evt_[a-z0-9]{26}$/.test(eventId) || !eventType) {
+      return errorResponse(c, 'BILLING_WEBHOOK_INVALID', 400);
+    }
+
+    const nowMs = ts();
+    const payloadHash = await sha256Hex(raw);
+    const handled = HANDLED_WEBHOOK_EVENTS.has(eventType);
+
+    try {
+      // Persist durably BEFORE returning HTTP 200; duplicate deliveries are idempotently ACK'd.
+      await firestoreCommit(c.env, [
+        buildSetWrite(c.env, inboxPath(c.env, eventId), {
           eventId,
           eventType,
-          orderId,
-          txId: tx?.id || null,
-          orderFound: Boolean(order && orderRaw),
-          orderTxIdMatch: order?.transactionId === tx?.id,
-          orderEnvMatch: order?.environment === 'sandbox',
-          ...(order ? diagnoseTransactionMismatch(tx, order) : {})
-        }));
-        return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
+          occurredAt: String(event.occurred_at || new Date(nowMs).toISOString()),
+          receivedAtMs: nowMs,
+          payloadHash,
+          rawPayload: handled ? raw : null,
+          rawPayloadExpiresAtMs: nowMs + envCfg.rawPayloadRetentionMs,
+          status: handled ? 'PENDING' : 'IGNORED',
+          dispatchStatus: handled ? DISPATCH_STATES.PENDING_DISPATCH : DISPATCH_STATES.NOT_REQUIRED,
+          dispatchAttempts: 0,
+          dispatchedAtMs: null,
+          lastDispatchError: null,
+          attempts: 0,
+          nextRetryAtMs: nowMs,
+          leaseId: null,
+          fencingToken: 0,
+          leaseUntilMs: null,
+          lastError: null,
+        }, { merge: false, currentDocument: { exists: false } }),
+      ]);
+
+      if (handled && c.env.BILLING_QUEUE?.send) {
+        const dispatchStore = createFirestoreBillingStore(c.env);
+        await dispatchInboxEvent({
+          store: dispatchStore,
+          queue: c.env.BILLING_QUEUE,
+          collectionPrefix: envCfg.collectionPrefix,
+          eventId,
+          eventType,
+          environment: envCfg.environment,
+          nowMs,
+        });
       }
-      const now = ts();
-      const writes = [buildSetWrite(c.env, eventDoc(eventId), { eventId, eventType, orderId, transactionId: tx.id, receivedAtMs: now },
-        { merge: false, currentDocument: { exists: false } })];
-      let state = order.status;
-      let settledTotals = null;
-      if (eventType === 'transaction.completed' && !['paid', 'refund_review'].includes(order.status)) {
-        webhookStage = 'verify_completed';
-        if (tx.status !== 'completed') return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
-        const [verified, adjustments] = await Promise.all([
-          verifyCompleted(c.env, tx, order, { timeoutMs: 4000 }),
-          order.price.version
-            ? paddleSandboxRequest(c.env, '/adjustments?transaction_id=' + tx.id, { timeoutMs: 4000 })
-            : Promise.resolve([])
-        ]);
-        if (!verified) return errorResponse(c, 'BILLING_WEBHOOK_ORDER_MISMATCH', 409);
-        if (order.price.version && (!Array.isArray(adjustments) || adjustments.length)) {
-          return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
-        }
-        state = 'paid';
-        settledTotals = extractSettledTotals(tx);
-        writes.push(entitlementWrite(c.env, order, now));
-      } else if (eventType === 'adjustment.updated' && ['refund', 'chargeback'].includes(event.data?.action) && event.data?.status === 'approved') {
-        // Refunds require operator verification before any real provisioning. Suspend sandbox access immediately.
-        state = 'refund_review';
-        writes.push(buildSetWrite(c.env, entDoc(orderId), { state: 'refund_review', updatedAtMs: now }, { merge: true }));
-      } else if (['transaction.canceled', 'transaction.past_due'].includes(eventType) && ['created', 'checkout_pending', 'checkout_ready', 'payment_failed'].includes(order.status)) {
-        state = eventType === 'transaction.canceled' ? 'canceled' : 'payment_failed';
-      }
-      webhookStage = 'commit';
-      if (state !== order.status || writes.length > 1) {
-        writes.push(buildSetWrite(c.env, doc(orderId), { status: state, updatedAtMs: now, ...(settledTotals ? { settledTotals } : {}) },
-          { currentDocument: { updateTime: orderRaw.updateTime } }));
-      }
-      await firestoreCommit(c.env, writes);
-      return c.json({ ok: true });
+      return c.json({ ok: true, received: true, eventId, duplicate: false });
     } catch (err) {
-      // Firestore preconditions also deduplicate concurrent deliveries. Check before signaling retry.
-      if (await firestoreGet(c.env, eventDoc(eventId)).catch(() => null)) return c.json({ ok: true, duplicate: true });
-      const errCode = /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '') ? err.message : 'UNCLASSIFIED_ERROR';
-      console.error('[BILLING_WEBHOOK_RETRY]', JSON.stringify({
-        eventId, eventType, stage: webhookStage,
-        errorType: err?.name || 'Error',
-        internalCode: errCode,
-        upstreamStatus: Number.isInteger(err?.status) ? err.status : null
-      }));
+      const existing = await firestoreGet(c.env, inboxPath(c.env, eventId)).catch(() => null);
+      if (existing) return c.json({ ok: true, received: true, eventId, duplicate: true });
+      console.error(JSON.stringify({ event: 'billing_webhook_persist_failed', eventId, eventType }));
       return errorResponse(c, 'BILLING_WEBHOOK_RETRY', 503);
     }
   });
