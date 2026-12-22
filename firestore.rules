@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny ALL direct client reads and writes to internal billing, payment,
+    // ledger, webhook, reconciliation, entitlement, and capacity collections.
+    // All billing access is strictly server-mediated via the Cloudflare Worker
+    // using the Firebase service account (Admin credentials).
+    match /billing_sandbox_orders/{docId} { allow read, write: if false; }
+    match /billing_sandbox_quotes/{docId} { allow read, write: if false; }
+    match /billing_sandbox_events/{docId} { allow read, write: if false; }
+    match /billing_sandbox_webhook_inbox/{docId} { allow read, write: if false; }
+    match /billing_sandbox_ledger/{docId} { allow read, write: if false; }
+    match /billing_sandbox_entitlements/{docId} { allow read, write: if false; }
+    match /billing_sandbox_election_bindings/{docId} { allow read, write: if false; }
+    match /billing_sandbox_election_counts/{docId} { allow read, write: if false; }
+    match /billing_sandbox_capacity_reservations/{docId} { allow read, write: if false; }
+    match /billing_sandbox_pricing_snapshots/{docId} { allow read, write: if false; }
+    match /billing_sandbox_quarantined_transactions/{docId} { allow read, write: if false; }
+    match /billing_sandbox_dead_letter/{docId} { allow read, write: if false; }
+    match /billing_sandbox_alerts/{docId} { allow read, write: if false; }
+    match /billing_sandbox_reconciliation_checkpoints/{docId} { allow read, write: if false; }
+    match /billing_sandbox_reconciliation_incidents/{docId} { allow read, write: if false; }
+
+    match /billing_live_orders/{docId} { allow read, write: if false; }
+    match /billing_live_quotes/{docId} { allow read, write: if false; }
+    match /billing_live_events/{docId} { allow read, write: if false; }
+    match /billing_live_webhook_inbox/{docId} { allow read, write: if false; }
+    match /billing_live_ledger/{docId} { allow read, write: if false; }
+    match /billing_live_entitlements/{docId} { allow read, write: if false; }
+    match /billing_live_election_bindings/{docId} { allow read, write: if false; }
+    match /billing_live_election_counts/{docId} { allow read, write: if false; }
+    match /billing_live_capacity_reservations/{docId} { allow read, write: if false; }
+    match /billing_live_pricing_snapshots/{docId} { allow read, write: if false; }
+    match /billing_live_quarantined_transactions/{docId} { allow read, write: if false; }
+    match /billing_live_dead_letter/{docId} { allow read, write: if false; }
+    match /billing_live_alerts/{docId} { allow read, write: if false; }
+    match /billing_live_reconciliation_checkpoints/{docId} { allow read, write: if false; }
+    match /billing_live_reconciliation_incidents/{docId} { allow read, write: if false; }
+
+    // Default deny for any unmatched path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

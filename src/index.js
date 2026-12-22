@@ -2,6 +2,12 @@ export { AuthState } from "./lib/auth-state.js";
 import { requireElectionScope } from "./lib/election-scope.js";
 import {mutateQueue} from "./lib/election-queue.js";
 import { cleanupExpiredReceipts } from "./lib/receipt-cleanup.js";
+import { validateEnvironmentTuple } from "./lib/billing-env.js";
+import { createFirestoreBillingStore } from "./lib/billing-firestore.js";
+import { createBillingService } from "./lib/billing-service.js";
+import { handleBillingQueueBatch } from "./lib/billing-queue.js";
+import { runRecoverySweep, runIncrementalReconciliation, runCapacityReconciliationSweep } from "./lib/billing-reconciliation.js";
+import { findPaddleOrder, listPaddleAdjustments, paddleApiRequest } from "./lib/billing-core.js";
 import { withOAuthContext } from "./lib/firebase.js";
 import { withReadTelemetry, logReadTelemetry } from "./lib/read-telemetry.js";
 import { Hono } from "hono";
@@ -125,6 +131,40 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   const d = new Date(scheduledTime);
   const isDailySlot = d.getUTCHours() === 3 && d.getUTCMinutes() < 15;
 
+  // Billing durable recovery sweep (every 15m) & incremental reconciliation (daily 03:00 UTC)
+  try {
+    const billingEnv = validateEnvironmentTuple(env);
+    if (billingEnv.ok) {
+      const store = createFirestoreBillingStore(env);
+      const provider = {
+        getTransaction: (txId) => paddleApiRequest(env, `/transactions/${txId}?include=address`, { timeoutMs: 6000 }),
+        listAdjustments: (txId) => listPaddleAdjustments(env, txId),
+        findTransactionByOrderId: orderId => findPaddleOrder(env, orderId)
+      };
+      const service = createBillingService({ store, provider, env });
+      const sweep = await runRecoverySweep({
+        store, provider, processInboxEvent: service.processInboxEvent,
+        queue: env.BILLING_QUEUE || null, environment: billingEnv.environment,
+        collectionPrefix: billingEnv.collectionPrefix, nowMs: now
+      });
+      console.log(JSON.stringify({ event: "billing_recovery_sweep", ...sweep }));
+      const capRecon = await runCapacityReconciliationSweep({
+        store,
+        collectionPrefix: billingEnv.collectionPrefix,
+        nowMs: now
+      });
+      console.log(JSON.stringify({ event: "billing_capacity_reconciliation", ...capRecon }));
+      if (isDailySlot) {
+        const recon = await runIncrementalReconciliation({
+          store, collectionPrefix: billingEnv.collectionPrefix, nowMs: now
+        });
+        console.log(JSON.stringify({ event: "billing_daily_reconciliation", complete: recon.complete, entriesScanned: recon.entriesScanned, discrepancies: recon.discrepancies.length }));
+      }
+    }
+  } catch (e) {
+    console.error("[CRON] billing recovery/reconciliation error:", e?.message);
+  }
+
   let cfg, scope;
   let configError = null;
   try {
@@ -187,11 +227,39 @@ async function runScheduledCleanup(env, scheduledTime = Date.now()) {
   if(queueOn) for(const grade of [7,8,9,10,11,12]) {
     await mutateQueue(env,{electionId:cfg.electionId,grade,action:"sweep",now}).catch(e=>console.error("[CRON] queue sweep failed",e.message));
   }
-
 }
 
 export default {
   fetch: app.fetch,
+  async queue(batch, env, ctx) {
+    const start = Date.now();
+    try {
+      const billingEnv = validateEnvironmentTuple(env);
+      if (!billingEnv.ok) {
+        console.error(JSON.stringify({ event: "billing_queue_env_invalid" }));
+        return;
+      }
+      const store = createFirestoreBillingStore(env);
+      const provider = {
+        getTransaction: (txId) => paddleApiRequest(env, `/transactions/${txId}?include=address`, { timeoutMs: 6000 }),
+        listAdjustments: (txId) => listPaddleAdjustments(env, txId),
+        findTransactionByOrderId: orderId => findPaddleOrder(env, orderId)
+      };
+      const service = createBillingService({ store, provider, env });
+      const res = await handleBillingQueueBatch({
+        batch,
+        store,
+        processInboxEvent: service.processInboxEvent,
+        collectionPrefix: billingEnv.collectionPrefix,
+        expectedEnvironment: billingEnv.environment,
+        nowMs: Date.now(),
+      });
+      console.log(JSON.stringify({ event: "billing_queue_batch_processed", ...res, durationMs: Date.now() - start }));
+    } catch (err) {
+      console.error(JSON.stringify({ event: "billing_queue_batch_error", error: String(err?.message || "unknown").slice(0, 120) }));
+      for (const msg of batch?.messages || []) msg?.retry?.();
+    }
+  },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(withReadTelemetry(async (meter) => {
       const start = Date.now();

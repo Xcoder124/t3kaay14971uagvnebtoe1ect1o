@@ -8,8 +8,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node --test --test-reporter=tap tests/*.test.mjs",
-    "test:emulators": "firebase emulators:exec --only firestore,database --project demo-eboto-integration --config firebase.integration.json 'node --test tests/emulator.test.mjs'",
-    "test:browser": "playwright test",
+    "test:emulators": "node prehost/run.mjs runtime",
+    "test:browser": "node prehost/run.mjs browser",
     "test:volume": "firebase emulators:exec --only firestore,database --project demo-eboto-integration --config firebase.integration.json 'node tests/load.mjs && node tests/archive-volume.mjs'"
   },
   "dependencies": {

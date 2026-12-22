@@ -19,7 +19,11 @@ export class AuthState {
   constructor(ctx) {this.ctx=ctx;}
   async fetch(request) {
     const {action,max,windowMs}=await request.json();
-    if (!['check','success','failure','rate'].includes(action) || (action==='rate' && !([15,1000].includes(max)&&windowMs===900000))) return new Response(null,{status:400});
+    const allowedBillingRate = action === 'rate' && (
+      ([15, 1000].includes(max) && windowMs === 900000) ||
+      (Number.isInteger(max) && max >= 1 && max <= 120 && Number.isInteger(windowMs) && windowMs >= 10000 && windowMs <= 3600000)
+    );
+    if (!['check','success','failure','rate'].includes(action) || (action==='rate' && !allowedBillingRate)) return new Response(null,{status:400});
     const result=await this.ctx.storage.transaction(async tx=>{
       const old=await tx.get('state');
       const next=transition(old,action,Date.now(),max,windowMs);

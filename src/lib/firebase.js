@@ -82,11 +82,36 @@ export async function getGoogleAccessToken(env, extraScopes = []) {
   try { return await pending; }
   catch (error) { context.delete(key); throw error; }
 }
+const oauthMemCache = new Map();
+const idTokenMemCache = new Map();
+const ID_TOKEN_CACHE_MAX_ENTRIES = 500;
+const ID_TOKEN_CACHE_TTL_MS = 60_000;
+
+async function sha256HexLocal(str) {
+  const buf = await crypto.subtle.digest("SHA-256", textEncoder.encode(String(str || "")));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function clearFirebaseAuthCaches() {
+  oauthMemCache.clear();
+  idTokenMemCache.clear();
+}
+
 async function loadGoogleAccessToken(env, extraScopes = []) {
-  const cacheKey = extraScopes.length ? `google_oauth_${extraScopes.join("_")}` : "google_oauth_access_token";
+  const scopeKey = extraScopes.length ? [...extraScopes].sort().join(",") : "default";
+  const projectKey = String(env.FIREBASE_PROJECT_ID || "unknown");
+  const emailKey = String(env.FIREBASE_CLIENT_EMAIL || "unknown");
+  const envKey = String(env.PADDLE_ENVIRONMENT || env.NODE_ENV || "default");
+  const cacheKey = `google_oauth:${envKey}:${projectKey}:${emailKey}:${scopeKey}`;
+  const nowMs = Date.now();
+  const memHit = oauthMemCache.get(cacheKey);
+  if (memHit && memHit.expiresAtMs > nowMs + 60_000) return memHit.token;
   if (env.EBOTO_CACHE) {
     const cached = await bindingCall(env.EBOTO_CACHE, 'kv', 'get', cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      oauthMemCache.set(cacheKey, { token: cached, expiresAtMs: nowMs + 240_000 });
+      return cached;
+    }
   }
   const scopes = [
     "https://www.googleapis.com/auth/datastore",
@@ -121,48 +146,103 @@ async function loadGoogleAccessToken(env, extraScopes = []) {
   });
   const data = await res.json();
   if (!res.ok || !data.access_token) throw new Error(`Google OAuth failed: ${data.error_description || data.error || res.status}`);
-  if (env.EBOTO_CACHE) await bindingCall(env.EBOTO_CACHE, 'kv', 'put', cacheKey, data.access_token, { expirationTtl: 3000 });
+  const ttlSec = Math.max(60, Math.min(3000, Number(data.expires_in || 3600) - 600));
+  oauthMemCache.set(cacheKey, { token: data.access_token, expiresAtMs: Date.now() + ttlSec * 1000 });
+  if (env.EBOTO_CACHE) await bindingCall(env.EBOTO_CACHE, 'kv', 'put', cacheKey, data.access_token, { expirationTtl: ttlSec });
   return data.access_token;
 }
 
 // --- Firebase Auth REST Helpers ---
-export async function verifyFirebaseIdToken(env, idToken) {
+export async function verifyFirebaseIdToken(env, idToken, { requireFresh = false, maxAuthAgeSec = null, nowMs = Date.now(), timeoutMs = 3000 } = {}) {
   const apiKey = env.FIREBASE_API_KEY;
   if (!apiKey) throw new Error("FIREBASE_API_KEY is required");
+  const rawToken = String(idToken || "").trim();
+  const parts = rawToken.split(".");
+  if (parts.length !== 3 || !rawToken) throw new Error("Malformed Firebase ID token");
 
-  let jwtClaims = {};
+  let jwtClaims;
   try {
-    const parts = String(idToken || "").split(".");
-    if (parts.length === 3) {
-      jwtClaims = JSON.parse(textDecoder.decode(b64urlDecode(parts[1])));
-    }
-  } catch {}
+    jwtClaims = JSON.parse(textDecoder.decode(b64urlDecode(parts[1])));
+  } catch {
+    throw new Error("Malformed Firebase ID token claims");
+  }
 
+  const nowSec = Math.floor(nowMs / 1000);
+  const projectId = String(env.FIREBASE_PROJECT_ID || "").trim();
+  if (projectId) {
+    const expectedIss = `https://securetoken.google.com/${projectId}`;
+    if (jwtClaims.iss !== expectedIss) throw new Error("FIREBASE_TOKEN_INVALID_ISS");
+    if (jwtClaims.aud !== projectId) throw new Error("FIREBASE_TOKEN_INVALID_AUD");
+  }
+  if (!Number.isFinite(jwtClaims.exp) || jwtClaims.exp <= nowSec) {
+    throw new Error("FIREBASE_TOKEN_EXPIRED");
+  }
+  if (typeof jwtClaims.sub !== "string" || !jwtClaims.sub.trim() || jwtClaims.sub.length > 128) {
+    throw new Error("FIREBASE_TOKEN_INVALID_SUB");
+  }
+  if (maxAuthAgeSec !== null) {
+    const authTime = Number(jwtClaims.auth_time);
+    if (!Number.isFinite(authTime) || (nowSec - authTime) > Number(maxAuthAgeSec)) {
+      throw new Error("FIREBASE_REAUTH_REQUIRED");
+    }
+  }
+
+  // Bounded short-lived token cache (<= 60s), bypassed on high-risk requireFresh/reauth checks
+  const canUseCache = !requireFresh && maxAuthAgeSec === null;
+  const cacheKey = canUseCache ? `${projectId}:${await sha256HexLocal(rawToken)}` : null;
+  if (canUseCache && cacheKey) {
+    const hit = idTokenMemCache.get(cacheKey);
+    if (hit && hit.expiresAtMs > nowMs && hit.identity.tokenExp > nowSec) {
+      return hit.identity;
+    }
+  }
+
+  const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(timeoutMs)
+    : undefined;
+  // Note: NEVER send an undefined Authorization bearer header here; idToken travels in POST body.
   const res = await trackedFetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idToken })
+    body: JSON.stringify({ idToken: rawToken }),
+    ...(signal ? { signal } : {})
   });
   const data = await res.json();
   const user = data?.users?.[0];
   if (!res.ok || !user) throw new Error(data?.error?.message || "Invalid Firebase ID token");
   if (user.disabled === true) throw new Error("Account disabled");
+  if (String(user.localId) !== jwtClaims.sub) throw new Error("FIREBASE_TOKEN_SUB_MISMATCH");
   if (user.validSince && jwtClaims.auth_time && Number(jwtClaims.auth_time) < Number(user.validSince)) {
     throw new Error("Token has been revoked");
   }
 
   let claims = {};
   try { claims = user.customAttributes ? JSON.parse(user.customAttributes) : {}; } catch {}
-  return {
-    uid: user.localId,
-    email: user.email || "",
+  // Strict allowlist mapping — NEVER spread arbitrary ...claims
+  const identity = Object.freeze({
+    uid: String(user.localId),
+    email: user.email ? String(user.email) : "",
     emailVerified: user.emailVerified === true,
     disabled: user.disabled === true,
-    displayName: user.displayName || "",
-    auth_time: jwtClaims.auth_time || null,
-    firebase: jwtClaims.firebase || null,
-    ...claims
-  };
+    displayName: user.displayName ? String(user.displayName) : "",
+    auth_time: Number.isFinite(jwtClaims.auth_time) ? jwtClaims.auth_time : null,
+    authTime: Number.isFinite(jwtClaims.auth_time) ? jwtClaims.auth_time : null,
+    tokenExp: jwtClaims.exp,
+    role: typeof claims.role === "string" ? claims.role : undefined,
+    institutionId: typeof claims.institutionId === "string" ? claims.institutionId : undefined,
+    roleExpiresAt: Number.isFinite(Number(claims.roleExpiresAt)) ? Number(claims.roleExpiresAt) : undefined,
+    firebase: jwtClaims.firebase || null
+  });
+
+  if (canUseCache && cacheKey) {
+    if (idTokenMemCache.size >= ID_TOKEN_CACHE_MAX_ENTRIES) {
+      const oldestKey = idTokenMemCache.keys().next().value;
+      if (oldestKey) idTokenMemCache.delete(oldestKey);
+    }
+    const expCapMs = Math.min(nowMs + ID_TOKEN_CACHE_TTL_MS, jwtClaims.exp * 1000);
+    idTokenMemCache.set(cacheKey, { identity, expiresAtMs: expCapMs });
+  }
+  return identity;
 }
 
 export async function firebaseListUsers(env, maxResults = 100) {
@@ -334,6 +414,14 @@ export async function firestoreList(env, collection, pageSize = 300, { readTime,
   return docs;
 }
 
+// Opt-in observer on a private billing environment. No document identifiers or payloads.
+function persistence(env, name, n = 1) {
+  const observe = env[Symbol.for("eboto.billing.persistence")];
+  if (!observe) return;
+  try { observe(name, n); } catch {}
+  try { countResource("billing." + name, n); } catch {}
+}
+
 export async function firestoreGet(env, docPath, { readTime, raw = false } = {}) {
   if (readTime) {
     const [row] = await batchGet(env, [docPath], readTime);
@@ -342,11 +430,13 @@ export async function firestoreGet(env, docPath, { readTime, raw = false } = {})
     return raw ? row.found : fromFirestoreDoc(row.found);
   }
   const token = await getGoogleAccessToken(env);
+  persistence(env, "readRequests");
   const res = await trackedRead("get", `${firestoreBase(env)}/${docPath}`, { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 404) { recordFirestoreRead(1); return null; }
   const data = await res.json();
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore get ${docPath} failed`);
   recordFirestoreRead(1);
+  persistence(env, "documentsReturned");
   return raw ? data : fromFirestoreDoc(data);
 }
 
@@ -495,18 +585,30 @@ export async function firestoreCommit(env, writes) {
     const chunk = writes.slice(i, i + 400);
     countResource("firestoreCommitAttempts");
     countResource("firestoreCommitMutationAttempts", chunk.length);
-    const res = await trackedFetch(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ writes: chunk })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const msg = data?.error?.message || "Firestore commit failed";
-      const err = new Error(msg);
-      err.status = data?.error?.status || res.status;
-      throw err;
+    const body = JSON.stringify({ writes: chunk });
+    persistence(env, "commitRequests");
+    persistence(env, "submittedMutations", chunk.length);
+    let data;
+    let rejected = false;
+    try {
+      const res = await trackedFetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body
+      });
+      rejected = [400,401,403,404,409,412,413,422,429].includes(res.status);
+      data = await res.json();
+      if (!res.ok) {
+        const err = new Error(data?.error?.message || "Firestore commit failed");
+        err.status = data?.error?.status || res.status;
+        throw err;
+      }
+    } catch (error) {
+      persistence(env, rejected ? "rejectedMutations" : "ambiguousMutations", chunk.length);
+      if (!rejected) persistence(env, "ambiguousCommits");
+      throw error;
     }
+    persistence(env, "confirmedMutations", chunk.length);
     for (const write of chunk) {
       if (write.delete) countResource('firestoreDeletes');
       else if (write.update || write.transform) countResource('firestoreWrites');
@@ -604,6 +706,7 @@ export async function firestoreRunQuery(env, collectionId, { where = [], orderBy
   }
   if (limit != null) structuredQuery.limit = limit;
 
+  persistence(env, "queryRequests");
   const res = await trackedRead("query", `${parent}:runQuery`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -613,6 +716,7 @@ export async function firestoreRunQuery(env, collectionId, { where = [], orderBy
   if (!res.ok) throw makeFirestoreError(res.status, data, `Firestore query ${collectionId} failed`);
   if (readTime) assertSnapshotQuery(data, readTime);
   const rows = (Array.isArray(data) ? data : []).filter((r) => r.document).map((r) => fromFirestoreDoc(r.document));
+  persistence(env, "queryDocuments", rows.length);
   recordFirestoreRead(Math.max(1, rows.length));
   return rows;
 }
@@ -654,16 +758,16 @@ function rtdbUrl(env, path) {
 
 export async function rtdbGet(env, path) {
   const token = await getGoogleAccessToken(env);
-  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`);
+  const res = await rtdbFetch(rtdbUrl(env, path), { headers: { "Authorization": `Bearer ${token}` } });
   if (!res.ok) throw new Error(`RTDB get ${path} failed (${res.status})`);
   return readRtdbJson(res);
 }
 
 export async function rtdbSet(env, path, data) {
   const token = await getGoogleAccessToken(env);
-  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, {
+  const res = await rtdbFetch(rtdbUrl(env, path), {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
     body: JSON.stringify(data)
   });
   if (!res.ok) throw new Error(`RTDB set ${path} failed (${res.status})`);
@@ -672,9 +776,9 @@ export async function rtdbSet(env, path, data) {
 
 export async function rtdbUpdate(env, path, data) {
   const token = await getGoogleAccessToken(env);
-  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, {
+  const res = await rtdbFetch(rtdbUrl(env, path), {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
     body: JSON.stringify(data)
   });
   if (!res.ok) throw new Error(`RTDB update ${path} failed (${res.status})`);
@@ -683,18 +787,21 @@ export async function rtdbUpdate(env, path, data) {
 
 export async function rtdbRemove(env, path) {
   const token = await getGoogleAccessToken(env);
-  const res = await rtdbFetch(`${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`, { method: "DELETE" });
+  const res = await rtdbFetch(rtdbUrl(env, path), {
+    method: "DELETE",
+    headers: { "Authorization": `Bearer ${token}` }
+  });
   if (!res.ok) throw new Error(`RTDB delete ${path} failed (${res.status})`);
 }
 
 // Atomic RTDB compare-and-swap via ETag
 export async function rtdbTransaction(env, path, updater, maxRetries = 5) {
   const token = await getGoogleAccessToken(env);
-  const url = `${rtdbUrl(env, path)}?access_token=${encodeURIComponent(token)}`;
+  const url = rtdbUrl(env, path);
   for (let i = 0; i < maxRetries; i++) {
     countResource('rtdbTransactionAttempts');
     if (i > 0) countResource('rtdbTransactionRetries');
-    const getRes = await rtdbFetch(url, { headers: { "X-Firebase-ETag": "true" } });
+    const getRes = await rtdbFetch(url, { headers: { "X-Firebase-ETag": "true", "Authorization": `Bearer ${token}` } });
     if (!getRes.ok) throw new Error(`RTDB tx get ${path} failed (${getRes.status})`);
     const etag = getRes.headers.get("ETag");
     if (!etag) throw new Error(`RTDB transaction ETag missing on ${path}`);
@@ -703,7 +810,7 @@ export async function rtdbTransaction(env, path, updater, maxRetries = 5) {
     if (Object.is(nextVal, curVal)) return curVal;
     const putRes = await rtdbFetch(url, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", "If-Match": etag },
+      headers: { "Content-Type": "application/json", "If-Match": etag, "Authorization": `Bearer ${token}` },
       body: JSON.stringify(nextVal)
     });
     if (putRes.ok) return readRtdbJson(putRes);
