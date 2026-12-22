@@ -1,0 +1,26 @@
+import {reset,request,env,trace,transactions,out,counts,fault,signed,sequence} from './local.mjs';
+import worker from '../src/index.js';
+import {createFirestoreBillingStore} from '../src/lib/billing-firestore.js';
+await reset();
+const c='billing_sandbox_orders',s=createFirestoreBillingStore(env);
+const result={};
+await s.runTransaction(async tx=>{
+ await tx.set(c,'one',{a:1});await tx.set(c,'one',{b:2},{merge:true});await tx.get(c,'one');
+});
+result.pending={metrics:s.metrics(),wire:trace.slice(),stored:await s.get(c,'one')};
+s.resetMetrics();fault.after=kind=>{if(kind==='commit')throw Error('lost acknowledgement')};
+await s.set(c,'lost',{ok:true}).catch(()=>{});delete fault.after;
+result.timeout={metrics:s.metrics(),persisted:!!(await s.get(c,'lost'))};
+await reset();
+const quote=await request(worker,'/quote?planId=2&country=PH');
+const order=await request(worker,'/orders',{quoteId:quote.quoteId,organizationName:'Local Test',planId:2,idempotencyKey:crypto.randomUUID()});
+const id=order.order?.id;
+if(!id)throw Error(JSON.stringify([quote.status,quote.code,order.status,order.code]));
+const check=await request(worker,'/checkout',{orderId:id});
+const tx=transactions.get(check.transactionId);tx.status='completed';
+const ev={event_type:'transaction.completed',event_id:sequence('evt',1),data:{id:tx.id}};
+const hook=await request(worker,'/webhooks/paddle',ev,null,{'Paddle-Signature':signed(ev)});
+await worker.queue({messages:[{body:(await import('./local.mjs')).q[0],ack(){},retry(){}}]},env,{});
+const paid=await s.get(c,id);
+result.lifecycle={requests:counts(),status:[quote.status,order.status,check.status,hook.status],P:paid.P_o,A:paid.A_o,R:paid.R_o,capacity:paid.maxRegisteredVoters??null};
+out('baseline',result);console.log(result);
