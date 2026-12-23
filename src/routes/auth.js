@@ -268,16 +268,23 @@ export function registerAuthRoutes(app) {
         ]);
 
         let emailSent = false;
+        let emailError = null;
         try {
           const curYear = String(new Date().getFullYear());
           const orgLabel = instInfo?.profile?.orgName || instInfo?.profile?.schoolName || "E-Boto";
+          const recipientEmail = String(inv.email || "").trim().toLowerCase();
           const mailRes = await sendEmailViaEmailJS(
             c.env,
             {
               year: curYear,
               fullName: inv.name,
-              email: inv.email,
-              to_email: inv.email,
+              to_name: inv.name,
+              email: recipientEmail,
+              to_email: recipientEmail,
+              recipient_email: recipientEmail,
+              recipient: recipientEmail,
+              user_email: recipientEmail,
+              to: recipientEmail,
               role: formatRoleLabel(inv.role),
               organization: orgLabel,
               expiration_timer: "30 minutes from the time this email was sent",
@@ -287,10 +294,21 @@ export function registerAuthRoutes(app) {
             c.env.EMAILJS_INVITE_TEMPLATE_ID || c.env.EMAILJS_TEMPLATE_ID
           );
           emailSent = mailRes.sent === true;
-        } catch {}
+          if (!emailSent && mailRes.error) emailError = mailRes.error;
+        } catch (mailErr) {
+          emailError = mailErr?.message || "EmailJS delivery failed";
+        }
 
         createdCount++;
-        results.push({ email: inv.email, name: inv.name, role: inv.role, status: "created", emailSent, expiresAt: expiresAt.toISOString() });
+        results.push({
+          email: inv.email,
+          name: inv.name,
+          role: inv.role,
+          status: "created",
+          emailSent,
+          ...(emailError ? { emailError } : {}),
+          expiresAt: expiresAt.toISOString()
+        });
       } catch (rowErr) {
         skippedCount++;
         results.push({ email: inv.email, name: inv.name, role: inv.role, status: "error", error: rowErr.message });
