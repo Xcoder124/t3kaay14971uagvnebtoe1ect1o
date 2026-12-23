@@ -42,6 +42,11 @@ import {
   reserveVoterCapacityAtomic,
   signEntitlement,
 } from './entitlement-guard.js';
+import {
+  buildFulfilledLicenseRecord,
+  getAccountLicense,
+  listAccountLicenses,
+} from './license-fulfillment.js';
 
 export const HANDLED_WEBHOOK_EVENTS = Object.freeze(new Set([
   'transaction.created',
@@ -787,27 +792,17 @@ export function createBillingService({
         order.updatedAt = nowIso;
         await tx.set(col('orders'), orderId, order);
 
-        // Single canonical entitlement per order: |Entitlements(order)| <= 1
+        // Single canonical entitlement/license per order: |Licenses(order)| <= 1
         if (![PAYMENT_STATES.UNPAID, PAYMENT_STATES.PROCESSING, PAYMENT_STATES.CANCELED, PAYMENT_STATES.UNKNOWN].includes(projected.P_o)) {
-          const entitlement = {
-            entitlementId: orderId,
-            orderId,
-            uid: order.uid,
-            institutionId: order.institutionId,
-            tier: order.tier,
-            maxRegisteredVoters: order.maxRegisteredVoters,
-            environment: envCfg.environment,
-            state: (projected.A_o === ACCESS_STATES.AVAILABLE || projected.A_o === ACCESS_STATES.BOUND)
-              ? envCfg.entitlementActiveState
-              : String(projected.A_o).toLowerCase(),
-            A_o: projected.A_o,
-            B_o: projected.B_o,
-            boundElectionId: existingEnt?.boundElectionId || null,
-            sigKeyVersion: 'v1',
-            issuedAtMs: existingEnt?.issuedAtMs || nowMs,
-            updatedAtMs: nowMs,
-            updatedAt: nowIso,
-          };
+          const entitlement = buildFulfilledLicenseRecord({
+            order,
+            existingEnt,
+            projected,
+            providerTxId: txId,
+            envCfg,
+            nowMs,
+            nowIso,
+          });
           if (signingSecret) {
             entitlement.signature = await signEntitlement(entitlement, signingSecret, 'v1');
           }
@@ -860,11 +855,33 @@ export function createBillingService({
     });
   }
 
+  async function listUserLicenses({ authUser, limit = 25 }) {
+    return listAccountLicenses({
+      store,
+      collectionPrefix: prefix,
+      authUser,
+      envLabel: envCfg.environment,
+      limit,
+    });
+  }
+
+  async function getUserLicense({ authUser, licenseId }) {
+    return getAccountLicense({
+      store,
+      collectionPrefix: prefix,
+      authUser,
+      envLabel: envCfg.environment,
+      licenseId,
+    });
+  }
+
   return {
     environment: envCfg.environment,
     collectionPrefix: prefix,
     createOrGetPurchaseIntent,
     listUserOrders,
+    listUserLicenses,
+    getUserLicense,
     initiateCheckout,
     handleWebhookIngress,
     processInboxEvent,

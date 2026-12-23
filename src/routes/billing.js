@@ -17,6 +17,7 @@ import { billingCol, DEFAULT_MAX_WEBHOOK_BYTES, DEFAULT_QUOTE_TTL_MS, validateEn
 import { billingContext, createFirestoreBillingStore } from '../lib/billing-firestore.js';
 import { DISPATCH_STATES, dispatchInboxEvent } from '../lib/billing-queue.js';
 import { createBillingService, HANDLED_WEBHOOK_EVENTS } from '../lib/billing-service.js';
+import { getAccountLicense, listAccountLicenses, toPublicLicenseView } from '../lib/license-fulfillment.js';
 import { bindEntitlementAtomic, createPricingSnapshotCache, getEntitlementSigningConfig } from '../lib/entitlement-guard.js';
 import {
   billingConfig,
@@ -356,7 +357,8 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
     }
     const active = Boolean(owned && order.status === 'paid' && ent.state === activeState &&
       ['AVAILABLE', 'BOUND'].includes(ent.A_o));
-    return { order: view, entitlementActive: active };
+    const license = owned ? toPublicLicenseView({ order, entitlement: ent, envLabel: order.environment || 'sandbox' }) : null;
+    return { order: view, entitlementActive: active, ...(license ? { license } : {}) };
   };
   const isOwned = (order, user, env) => Boolean(order && order.uid === user.uid && (!order.institutionId || order.institutionId === (user.institutionId || user.uid)) && (order.environment || 'sandbox') === resolveEnvLabel(env));
 
@@ -675,6 +677,41 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
     }
   });
 
+  // PAY-FUL-001: Authorized Institutional Election Licenses endpoints (strict owner + env isolation)
+  app.get('/api/billing/licenses', preAuthIpLimit(30), customer, accountLimit('list_licenses', 30), async (c) => {
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const res = await listAccountLicenses({
+        store,
+        collectionPrefix: resolvePrefix(c.env),
+        authUser: c.get('billingCustomer'),
+        envLabel: resolveEnvLabel(c.env),
+        limit: Number(c.req.query('limit') || 25),
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  app.get('/api/billing/licenses/:id', preAuthIpLimit(30), customer, accountLimit('get_license', 30), async (c) => {
+    const id = c.req.param('id');
+    if (!isOrderId(id)) return errorResponse(c, 'LICENSE_NOT_FOUND', 404);
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const res = await getAccountLicense({
+        store,
+        collectionPrefix: resolvePrefix(c.env),
+        authUser: c.get('billingCustomer'),
+        envLabel: resolveEnvLabel(c.env),
+        licenseId: id,
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
   app.get('/api/billing/orders/:id', preAuthIpLimit(30), customer, accountLimit('status', 30), async (c) => {
     const id = c.req.param('id');
     if (!isOrderId(id)) return errorResponse(c, 'BILLING_ORDER_INVALID');
@@ -701,6 +738,10 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
       const entitlement = await firestoreGet(c.env, entPath(c.env, orderId));
       const activeState = resolveEntitlementActiveState(c.env);
       const active = statusView(order, entitlement, activeState).entitlementActive;
+      const license = entitlement && entitlement.uid === order.uid && entitlement.orderId === order.id &&
+        (entitlement.environment || 'sandbox') === resolveEnvLabel(c.env)
+        ? toPublicLicenseView({ order, entitlement, envLabel: resolveEnvLabel(c.env) })
+        : null;
       return c.json({
         active,
         sandbox: resolveEnvLabel(c.env) === 'sandbox',
@@ -713,7 +754,9 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
           boundElectionId: entitlement.boundElectionId || null,
           maxRegisteredVoters: entitlement.maxRegisteredVoters,
           issuedAtMs: entitlement.issuedAtMs,
+          ...(license ? { licenseReference: license.licenseReference } : {}),
         } : null,
+        ...(license ? { license } : {}),
       });
     } catch (err) {
       return respondErr(c, err);

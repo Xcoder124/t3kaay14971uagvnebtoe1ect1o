@@ -421,19 +421,19 @@ export function toCustomerTruthfulMessage({ P_o, A_o, R_o }) {
     return { code: 'REFUND_PENDING_NOTICE', text: 'A refund request is pending review. Your current access remains active until the refund is finalized.' };
   }
   if (P_o === PAYMENT_STATES.PAID && A_o === ACCESS_STATES.AVAILABLE) {
-    return { code: 'READY_TO_BIND', text: 'Payment confirmed. Your election pass is ready to assign to one election.' };
+    return { code: 'READY_TO_BIND', text: 'Payment verified. Your institutional election license has been added to your account.' };
   }
   if (P_o === PAYMENT_STATES.PAID && A_o === ACCESS_STATES.BOUND) {
-    return { code: 'ACTIVE_BOUND', text: 'Payment confirmed. This election pass is active and bound to your selected election.' };
+    return { code: 'ACTIVE_BOUND', text: 'Payment verified. This institutional election license is active and assigned to an election.' };
   }
   if (P_o === PAYMENT_STATES.PAID && A_o === ACCESS_STATES.PAYMENT_REVIEW) {
     return { code: 'CAPTURED_UNDER_REVIEW', text: 'Your payment was received and recorded, and is under verification. Access will unlock once verification finishes.' };
   }
   if (P_o === PAYMENT_STATES.PARTIALLY_REFUNDED && A_o !== ACCESS_STATES.REVOKED) {
-    return { code: 'PARTIALLY_REFUNDED_ACTIVE', text: 'A partial refund was processed on this purchase. Your election pass status reflects the adjusted order.' };
+    return { code: 'PARTIALLY_REFUNDED_ACTIVE', text: 'A partial refund was processed on this purchase. Your license status reflects the adjusted order.' };
   }
   if (P_o === PAYMENT_STATES.REFUNDED) {
-    return { code: 'REFUNDED', text: 'This purchase has been refunded. Election pass access is revoked while historical records remain archived.' };
+    return { code: 'REFUNDED', text: 'This purchase has been refunded. License access is revoked while historical records remain preserved.' };
   }
   if (P_o === PAYMENT_STATES.CHARGEBACK) {
     return { code: 'CHARGEBACK_REVOKED', text: 'Access is revoked due to a completed payment dispute (chargeback). Contact support if this was unexpected.' };
