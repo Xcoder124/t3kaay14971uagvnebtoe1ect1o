@@ -289,13 +289,39 @@ export async function sendEmailViaEmailJS(env, templateParams, templateIdOverrid
   const templateId = templateIdOverride || env.EMAILJS_TEMPLATE_ID;
   const publicKey = env.EMAILJS_PUBLIC_KEY;
   if (!serviceId || !templateId || !publicKey) return { sent: false, skipped: true };
-  const payload = { service_id: serviceId, template_id: templateId, user_id: publicKey, template_params: templateParams || {} };
+  const rawParams = templateParams && typeof templateParams === "object" ? templateParams : {};
+  const recipient = String(
+    rawParams.to_email ||
+    rawParams.email ||
+    rawParams.recipient_email ||
+    rawParams.recipient ||
+    rawParams.user_email ||
+    rawParams.to ||
+    ""
+  ).trim();
+  if (!recipient) {
+    return { sent: false, status: 400, error: "The recipients address is empty" };
+  }
+  const normalizedParams = {
+    ...rawParams,
+    to_email: rawParams.to_email || recipient,
+    email: rawParams.email || recipient,
+    recipient_email: rawParams.recipient_email || recipient,
+    recipient: rawParams.recipient || recipient,
+    user_email: rawParams.user_email || recipient,
+    to: rawParams.to || recipient
+  };
+  const payload = { service_id: serviceId, template_id: templateId, user_id: publicKey, template_params: normalizedParams };
   if (env.EMAILJS_PRIVATE_KEY) payload.accessToken = env.EMAILJS_PRIVATE_KEY;
-  await trackedFetch("https://api.emailjs.com/api/v1/email/send", {
+  const res = await trackedFetch("https://api.emailjs.com/api/v1/email/send", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
   });
+  if (!res || !res.ok) {
+    const errText = res && typeof res.text === "function" ? await res.text().catch(() => "") : "";
+    return { sent: false, status: res?.status || 0, error: String(errText || `EmailJS HTTP ${res?.status || "error"}`).slice(0, 240) };
+  }
   return { sent: true };
 }
 
