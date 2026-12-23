@@ -313,7 +313,7 @@ export async function sendEmailViaEmailJS(env, templateParams, templateIdOverrid
   };
   const payload = { service_id: serviceId, template_id: templateId, user_id: publicKey, template_params: normalizedParams };
   if (env.EMAILJS_PRIVATE_KEY) payload.accessToken = env.EMAILJS_PRIVATE_KEY;
-  const res = await trackedFetch("https://api.emailjs.com/api/v1/email/send", {
+  const res = await trackedFetch("https://api.emailjs.com/api/v1.0/email/send", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
