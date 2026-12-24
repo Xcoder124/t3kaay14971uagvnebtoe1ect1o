@@ -16,6 +16,11 @@
 
 import { billingCol } from './billing-env.js';
 import {
+  evaluateLicenseExtensionEligibility,
+  getBaseCapacity,
+  getEffectiveCapacity,
+} from './capacity-extension.js';
+import {
   ACCESS_STATES,
   BINDING_STATES,
   PAYMENT_STATES,
@@ -100,6 +105,8 @@ export function buildPlanSnapshot(order) {
     code,
     name: displayName,
     maxRegisteredVoters: maxVoters,
+    baseCapacity: maxVoters,
+    capacityType: order?.capacityType === 'custom' ? 'custom' : 'fixed',
     electionAllowance: DEFAULT_ELECTION_ALLOWANCE,
     pricingVersion: order?.price?.version || order?.algorithmVersion || null,
     countryCode: order?.countryCode || order?.price?.country || null,
@@ -260,6 +267,7 @@ export function buildFulfilledLicenseRecord({
     : String(projected.A_o).toLowerCase();
 
   return {
+    ...(existingEnt || {}), // keeps the capacity ledger and reservation across parent-order events
     // Existing entitlement fields preserved 100% for backward compatibility
     entitlementId: orderId,
     orderId,
@@ -285,7 +293,13 @@ export function buildFulfilledLicenseRecord({
     providerTransactionId: existingEnt?.providerTransactionId || order.paddleTransactionId || order.transactionId || providerTxId || null,
     planId: existingEnt?.planId ?? (planSnapshot.id !== null ? planSnapshot.id : order.tier),
     planSnapshot,
-    maximumRegisteredVoters: existingEnt?.maximumRegisteredVoters ?? maxRegisteredVoters,
+    baseCapacity: existingEnt?.baseCapacity ?? maxRegisteredVoters,
+    additionalCapacity: Number(existingEnt?.additionalCapacity ?? 0),
+    effectiveCapacity: Number(existingEnt?.effectiveCapacity ?? existingEnt?.maximumRegisteredVoters ?? maxRegisteredVoters),
+    capacityType: existingEnt?.capacityType || (order?.capacityType === 'custom' ? 'custom' : 'fixed'),
+    capacityExtensionCount: Number(existingEnt?.capacityExtensionCount ?? 0),
+    appliedExtensionIds: Array.isArray(existingEnt?.appliedExtensionIds) ? existingEnt.appliedExtensionIds : [],
+    maximumRegisteredVoters: Number(existingEnt?.effectiveCapacity ?? existingEnt?.maximumRegisteredVoters ?? maxRegisteredVoters),
     electionAllowance: existingEnt?.electionAllowance ?? DEFAULT_ELECTION_ALLOWANCE,
     paymentStatus: statuses.paymentStatus,
     fulfillmentStatus: 'issued',
@@ -322,8 +336,12 @@ export function toPublicLicenseView({ order, entitlement, envLabel = 'sandbox' }
   if (!order || !entitlement) return null;
   const statuses = deriveLicenseStatuses({ order, entitlement, envLabel });
   const snapshot = entitlement.planSnapshot || buildPlanSnapshot(order);
-  const maxVoters = Number(entitlement.maximumRegisteredVoters ?? entitlement.maxRegisteredVoters ?? snapshot.maxRegisteredVoters ?? 0);
+  const baseCapacity = getBaseCapacity(entitlement) || Number(snapshot.baseCapacity ?? snapshot.maxRegisteredVoters ?? 0);
+  const additionalCapacity = Math.max(0, Number(entitlement.additionalCapacity ?? 0));
+  const effectiveCapacity = getEffectiveCapacity(entitlement) || (baseCapacity + additionalCapacity);
+  const maxVoters = effectiveCapacity;
   const orderId = order.orderId || order.id;
+  const extEligibility = evaluateLicenseExtensionEligibility({ order, entitlement, envLabel });
 
   // Deterministic display fallback for pre-PAY-FUL-001 legacy entitlements without stored licenseReference
   const fallbackRef = `EBL-${String(orderId).slice(0, 5).toUpperCase()}-${String(orderId).slice(-5).toUpperCase()}`;
@@ -348,6 +366,16 @@ export function toPublicLicenseView({ order, entitlement, envLabel = 'sandbox' }
       countryCode: snapshot.countryCode || order.countryCode || null,
       displayCurrency: snapshot.displayCurrency || null,
       paymentCurrency: snapshot.paymentCurrency || null,
+    },
+    baseCapacity,
+    additionalCapacity,
+    effectiveCapacity,
+    capacityType: entitlement.capacityType || snapshot.capacityType || 'fixed',
+    capacityExtensionCount: Number(entitlement.capacityExtensionCount ?? 0),
+    extensionEligibility: {
+      eligible: extEligibility.eligible,
+      code: extEligibility.code || null,
+      reason: extEligibility.reason || null,
     },
     maximumRegisteredVoters: maxVoters,
     electionAllowance: entitlement.electionAllowance ?? DEFAULT_ELECTION_ALLOWANCE,

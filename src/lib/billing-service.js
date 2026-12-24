@@ -45,8 +45,23 @@ import {
 import {
   buildFulfilledLicenseRecord,
   getAccountLicense,
+  isLicenseOwnedBy,
   listAccountLicenses,
 } from './license-fulfillment.js';
+import {
+  buildAdaptiveLicenseQuote,
+  buildCapacityExtensionQuote,
+  getAdaptiveCapacityConfig,
+} from './adaptive-pricing.js';
+import {
+  buildCapacityExtensionRecord,
+  evaluateLicenseExtensionEligibility,
+  getBaseCapacity,
+  getEffectiveCapacity,
+  recomputeEffectiveCapacity,
+  toPublicExtensionView,
+} from './capacity-extension.js';
+import { applyExtension, reserveExtension } from './capacity-ledger.js';
 
 export const HANDLED_WEBHOOK_EVENTS = Object.freeze(new Set([
   'transaction.created',
@@ -69,6 +84,19 @@ export async function computePurchaseIntentId({ uid, institutionId, tier, client
   ].join(':');
   const hex = await sha256Hex(input);
   return 'pi_' + hex.slice(0, 32);
+}
+
+export async function computeExtensionIntentId({ uid, institutionId, licenseId, additionalCapacity, clientNonce }) {
+  const input = [
+    'ext',
+    String(uid || '').trim(),
+    String(institutionId || 'personal').trim(),
+    String(licenseId || '').trim(),
+    String(additionalCapacity),
+    String(clientNonce || '').trim(),
+  ].join(':');
+  const hex = await sha256Hex(input);
+  return 'ext_' + hex.slice(0, 30);
 }
 
 /**
@@ -131,6 +159,7 @@ export function createBillingService({
   async function createOrGetPurchaseIntent({
     authUser,
     tier,
+    requestedCapacity = null,
     edgeCountry,
     requestedCountry = null,
     clientNonce,
@@ -141,8 +170,9 @@ export function createBillingService({
     }
     if (!authUser?.uid) return { status: 401, body: { error: 'UNAUTHORIZED' } };
 
-    const tierNum = Number(tier);
-    if (!Number.isInteger(tierNum) || tierNum < 1 || tierNum > 4) {
+    const hasCustomCapacity = requestedCapacity !== null && requestedCapacity !== undefined && String(requestedCapacity).trim() !== '';
+    let tierNum = Number(tier);
+    if (!hasCustomCapacity && (!Number.isInteger(tierNum) || tierNum < 1 || tierNum > 4)) {
       return { status: 400, body: { error: 'INVALID_TIER' } };
     }
 
@@ -154,13 +184,6 @@ export function createBillingService({
 
     // Server-authoritative institution ownership (never trust arbitrary client institutionId)
     const institutionId = authUser.institutionId || authUser.uid;
-    const intentId = await computePurchaseIntentId({
-      uid: authUser.uid,
-      institutionId,
-      tier: tierNum,
-      clientNonce: clientNonce || 'default',
-    });
-
     const nowMs = clock();
 
     // Load active server-selected snapshot for countryCode via indexed query
@@ -176,8 +199,40 @@ export function createBillingService({
     if (nowMs > Number(snapshot.expiresAtMs)) {
       return { status: 503, body: { error: 'SNAPSHOT_EXPIRED' } };
     }
-    const plan = (snapshot.tiers || []).find((t) => t.tier === tierNum);
-    if (!plan) return { status: 400, body: { error: 'PLAN_NOT_IN_SNAPSHOT' } };
+
+    let plan;
+    let adaptiveQuote = null;
+    let capacityType = 'fixed';
+    let algorithmVersion = snapshot.algorithmVersion;
+    if (hasCustomCapacity) {
+      const aq = buildAdaptiveLicenseQuote({ capacity: Number(requestedCapacity), snapshot, nowMs });
+      if (!aq.ok) {
+        return { status: aq.status, body: { error: aq.error, message: aq.message } };
+      }
+      adaptiveQuote = aq.quote;
+      tierNum = adaptiveQuote.tier;
+      capacityType = adaptiveQuote.capacityType;
+      algorithmVersion = adaptiveQuote.algorithmVersion;
+      plan = {
+        tier: adaptiveQuote.tier,
+        key: adaptiveQuote.planKey,
+        maxRegisteredVoters: adaptiveQuote.registeredVoterCapacity,
+        displayCurrency: adaptiveQuote.displayCurrency,
+        displayAmountMinor: adaptiveQuote.displayAmountMinor,
+        paymentCurrency: adaptiveQuote.paymentCurrency,
+        paymentAmountMinor: adaptiveQuote.paymentAmountMinor,
+      };
+    } else {
+      plan = (snapshot.tiers || []).find((t) => t.tier === tierNum);
+      if (!plan) return { status: 400, body: { error: 'PLAN_NOT_IN_SNAPSHOT' } };
+    }
+
+    const intentId = await computePurchaseIntentId({
+      uid: authUser.uid,
+      institutionId,
+      tier: hasCustomCapacity ? `cap_${plan.maxRegisteredVoters}` : tierNum,
+      clientNonce: clientNonce || 'default',
+    });
 
     // Validate currency & provider minimum before creating the order
     if (!isPaddleSupportedCurrency(plan.paymentCurrency)) {
@@ -204,6 +259,9 @@ export function createBillingService({
         institutionId: String(institutionId),
         organizationName: organizationName ? String(organizationName).trim().slice(0, 140) : null,
         environment: envCfg.environment,
+        orderType: 'initial_license',
+        capacityType,
+        baseCapacity: plan.maxRegisteredVoters,
         tier: tierNum,
         planKey: plan.key,
         maxRegisteredVoters: plan.maxRegisteredVoters,
@@ -215,7 +273,7 @@ export function createBillingService({
           maxRegisteredVoters: plan.maxRegisteredVoters,
         },
         snapshotId: snapshot.snapshotId,
-        algorithmVersion: snapshot.algorithmVersion,
+        algorithmVersion,
         countryCode: snapshot.countryCode,
         displayCurrency: plan.displayCurrency,
         displayAmountMinor: String(plan.displayAmountMinor),
@@ -792,8 +850,42 @@ export function createBillingService({
         order.updatedAt = nowIso;
         await tx.set(col('orders'), orderId, order);
 
-        // Single canonical entitlement/license per order: |Licenses(order)| <= 1
-        if (![PAYMENT_STATES.UNPAID, PAYMENT_STATES.PROCESSING, PAYMENT_STATES.CANCELED, PAYMENT_STATES.UNKNOWN].includes(projected.P_o)) {
+        // ACL-001: Capacity extension orders NEVER create a second license.
+        // They record an immutable extension entry and recompute effectiveCapacity on the parent license.
+        if (order.orderType === 'capacity_extension' && order.targetLicenseId) {
+          const parentLicenseId = String(order.targetLicenseId);
+          const parentEnt = await tx.get(col('entitlements'), parentLicenseId);
+          let failure = null;
+          if (!parentEnt) failure = 'PARENT_LICENSE_MISSING';
+          else if (parentEnt.environment !== order.environment || parentEnt.uid !== order.uid) failure = 'PARENT_LICENSE_MISMATCH';
+          else {
+            const existingExt = await tx.get(col('capacity_extensions'), orderId);
+            const extRecord = buildCapacityExtensionRecord({
+              extensionOrder: order, parentEntitlement: parentEnt, existingExt, projected, providerTxId: txId, nowMs, nowIso,
+            });
+            let next = null;
+            try {
+              next = applyExtension(parentEnt, {
+                base: getBaseCapacity(parentEnt), extensionId: extRecord.extensionId, qty: extRecord.additionalCapacity,
+                status: extRecord.eligibilityStatus, canceled: projected.P_o === PAYMENT_STATES.CANCELED,
+              });
+            } catch (err) {
+              if (!err.code) throw err;
+              failure = err.code;
+            }
+            if (next) {
+              await tx.set(col('capacity_extensions'), extRecord.extensionId, extRecord);
+              const updatedParent = { ...parentEnt, ...next, electionAllowance: 1, capacityUpdatedAtMs: nowMs, capacityUpdatedAt: nowIso, updatedAtMs: nowMs, updatedAt: nowIso };
+              if (signingSecret) updatedParent.signature = await signEntitlement(updatedParent, signingSecret, 'v1');
+              await tx.set(col('entitlements'), parentLicenseId, updatedParent);
+            }
+          }
+          // The paid order is never dropped: a failure stays visible on it.
+          order.fulfillmentStatus = failure ? 'REVIEW_REQUIRED' : 'PROJECTED';
+          order.fulfillmentError = failure;
+          await tx.set(col('orders'), orderId, order);
+        } else if (![PAYMENT_STATES.UNPAID, PAYMENT_STATES.PROCESSING, PAYMENT_STATES.CANCELED, PAYMENT_STATES.UNKNOWN].includes(projected.P_o)) {
+          // Single canonical entitlement/license per initial license order: |Licenses(order)| <= 1
           const entitlement = buildFulfilledLicenseRecord({
             order,
             existingEnt,
@@ -875,9 +967,260 @@ export function createBillingService({
     });
   }
 
+  async function loadActiveSnapshotForCountry({ edgeCountry, requestedCountry = null }) {
+    const rawCountry = envCfg.allowCountryOverride && requestedCountry
+      ? String(requestedCountry).trim().toUpperCase()
+      : String(edgeCountry || 'PH').trim().toUpperCase();
+    const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'PH';
+    const nowMs = clock();
+    const snapshots = await store.queryIndexed(col('pricing_snapshots'), {
+      where: [['countryCode', '==', countryCode]],
+      orderBy: [['publishedAtMs', 'DESCENDING']],
+      limit: 1,
+    });
+    const snapshot = snapshots[0];
+    if (!snapshot) return { ok: false, status: 503, error: 'SNAPSHOT_NOT_FOUND' };
+    if (nowMs > Number(snapshot.expiresAtMs)) return { ok: false, status: 503, error: 'SNAPSHOT_EXPIRED' };
+    return { ok: true, snapshot, countryCode, nowMs };
+  }
+
+  async function quoteAdaptiveCapacity({ capacity, edgeCountry, requestedCountry = null }) {
+    const snapRes = await loadActiveSnapshotForCountry({ edgeCountry, requestedCountry });
+    if (!snapRes.ok) return { status: snapRes.status, body: { error: snapRes.error } };
+    const result = buildAdaptiveLicenseQuote({ capacity, snapshot: snapRes.snapshot, nowMs: snapRes.nowMs });
+    if (!result.ok) return { status: result.status, body: { error: result.error, message: result.message } };
+    return { status: 200, body: { sandbox: envCfg.isSandbox, environment: envCfg.environment, quote: result.quote } };
+  }
+
+  async function quoteLicenseExtension({ authUser, licenseId, additionalCapacity, edgeCountry, requestedCountry = null }) {
+    if (!authUser?.uid) return { status: 401, body: { error: 'UNAUTHORIZED' } };
+    const id = String(licenseId || '').trim();
+    if (!id) return { status: 400, body: { error: 'LICENSE_ID_INVALID' } };
+    const [order, ent] = await Promise.all([
+      store.get(col('orders'), id),
+      store.get(col('entitlements'), id),
+    ]);
+    if (!order || !ent || !isLicenseOwnedBy({ order, entitlement: ent, authUser, envLabel: envCfg.environment })) {
+      return { status: 404, body: { error: 'LICENSE_NOT_FOUND' } };
+    }
+    const elig = evaluateLicenseExtensionEligibility({ order, entitlement: ent, envLabel: envCfg.environment });
+    if (!elig.eligible) {
+      return { status: 422, body: { error: elig.code, message: elig.reason } };
+    }
+    const snapRes = await loadActiveSnapshotForCountry({ edgeCountry, requestedCountry });
+    if (!snapRes.ok) return { status: snapRes.status, body: { error: snapRes.error } };
+    const q = buildCapacityExtensionQuote({
+      currentEffectiveCapacity: elig.currentEffectiveCapacity,
+      additionalCapacity,
+      snapshot: snapRes.snapshot,
+      nowMs: snapRes.nowMs,
+    });
+    if (!q.ok) {
+      return { status: q.status, body: { error: q.error, message: q.message, ...(q.minimumRequiredMinor ? { minimumRequiredMinor: q.minimumRequiredMinor } : {}) } };
+    }
+    return {
+      status: 200,
+      body: {
+        sandbox: envCfg.isSandbox,
+        environment: envCfg.environment,
+        licenseId: id,
+        licenseReference: ent.licenseReference || null,
+        quote: q.quote,
+      },
+    };
+  }
+
+  async function createCapacityExtensionIntent({
+    authUser,
+    licenseId,
+    additionalCapacity,
+    edgeCountry,
+    requestedCountry = null,
+    clientNonce,
+  }) {
+    if (envCfg.checkoutSuspended) {
+      return { status: 503, body: { error: 'BILLING_CHECKOUT_SUSPENDED', code: 'BILLING_CHECKOUT_SUSPENDED' } };
+    }
+    if (!authUser?.uid) return { status: 401, body: { error: 'UNAUTHORIZED' } };
+    const id = String(licenseId || '').trim();
+    if (!id) return { status: 400, body: { error: 'LICENSE_ID_INVALID' } };
+
+    const [parentOrder, parentEnt] = await Promise.all([
+      store.get(col('orders'), id),
+      store.get(col('entitlements'), id),
+    ]);
+    if (!parentOrder || !parentEnt || !isLicenseOwnedBy({ order: parentOrder, entitlement: parentEnt, authUser, envLabel: envCfg.environment })) {
+      return { status: 404, body: { error: 'LICENSE_NOT_FOUND' } };
+    }
+    const elig = evaluateLicenseExtensionEligibility({ order: parentOrder, entitlement: parentEnt, envLabel: envCfg.environment });
+    if (!elig.eligible) {
+      return { status: 422, body: { error: elig.code, message: elig.reason } };
+    }
+    const snapRes = await loadActiveSnapshotForCountry({ edgeCountry, requestedCountry });
+    if (!snapRes.ok) return { status: snapRes.status, body: { error: snapRes.error } };
+    const q = buildCapacityExtensionQuote({
+      currentEffectiveCapacity: elig.currentEffectiveCapacity,
+      additionalCapacity,
+      snapshot: snapRes.snapshot,
+      nowMs: snapRes.nowMs,
+    });
+    if (!q.ok) {
+      return { status: q.status, body: { error: q.error, message: q.message } };
+    }
+
+    if (!String(clientNonce || '').trim()) return { status: 400, body: { error: 'OPERATION_ID_REQUIRED' } };
+    const institutionId = authUser.institutionId || authUser.uid;
+    const extOrderId = await computeExtensionIntentId({
+      uid: authUser.uid,
+      institutionId,
+      licenseId: id,
+      additionalCapacity: q.quote.additionalCapacity,
+      clientNonce,
+    });
+
+    const result = await store.runTransaction(async (tx) => {
+      const existing = await tx.get(col('orders'), extOrderId);
+      if (existing) return { created: false, order: existing };
+      const license = await tx.get(col('entitlements'), id);
+      let reservation;
+      try {
+        reservation = reserveExtension(license, { base: getBaseCapacity(license), orderId: extOrderId, qty: q.quote.additionalCapacity });
+      } catch (err) {
+        if (!err.code) throw err;
+        return { error: err.code };
+      }
+      const nowMs = snapRes.nowMs;
+      const nowIso = new Date(nowMs).toISOString();
+      const quoteExpiresAtMs = nowMs + DEFAULT_QUOTE_TTL_MS;
+      const extOrder = {
+        id: extOrderId,
+        orderId: extOrderId,
+        purchaseIntentId: extOrderId,
+        orderType: 'capacity_extension',
+        targetLicenseId: id,
+        targetLicenseReference: parentEnt.licenseReference || null,
+        baseCapacityAtPurchase: getBaseCapacity(parentEnt),
+        effectiveCapacityBefore: q.quote.currentEffectiveCapacity,
+        additionalCapacity: q.quote.additionalCapacity,
+        proposedEffectiveCapacity: q.quote.proposedEffectiveCapacity,
+        electionAllowanceDelta: 0,
+        uid: authUser.uid,
+        institutionId: String(institutionId),
+        organizationName: parentOrder.organizationName || null,
+        environment: envCfg.environment,
+        tier: parentOrder.tier,
+        planKey: parentOrder.planKey,
+        maxRegisteredVoters: q.quote.proposedEffectiveCapacity,
+        plan: {
+          id: parentOrder.tier,
+          code: 'capacity_extension',
+          name: `Capacity Extension (+${q.quote.additionalCapacity.toLocaleString('en-US')} voters)`,
+          maxVoters: q.quote.proposedEffectiveCapacity,
+          maxRegisteredVoters: q.quote.proposedEffectiveCapacity,
+        },
+        snapshotId: snapRes.snapshot.snapshotId,
+        algorithmVersion: q.quote.algorithmVersion,
+        countryCode: snapRes.snapshot.countryCode,
+        displayCurrency: q.quote.displayCurrency,
+        displayAmountMinor: q.quote.displayAmountMinor,
+        paymentCurrency: q.quote.paymentCurrency,
+        paymentAmountMinor: q.quote.paymentAmountMinor,
+        quoteExpiresAtMs,
+        expiresAt: new Date(quoteExpiresAtMs).toISOString(),
+        paddleTransactionId: null,
+        transactionId: null,
+        capturedTransactionIds: [],
+        orderStatus: ORDER_STATES.CREATED,
+        status: 'created',
+        P_o: PAYMENT_STATES.UNPAID,
+        A_o: ACCESS_STATES.NOT_ISSUED,
+        B_o: 'UNBOUND',
+        D_o: 'NONE',
+        R_o: REVIEW_STATES.NONE,
+        lastProviderTxUpdatedAtMs: 0,
+        lastAdjustmentUpdatedAtMs: 0,
+        lastAdjustmentCount: 0,
+        projectionVersion: 0,
+        checkoutLeaseUntilMs: null,
+        checkoutPendingSinceMs: null,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await tx.set(col('orders'), extOrderId, extOrder);
+      const reserved = { ...license, ...reservation };
+      if (signingSecret) reserved.signature = await signEntitlement(reserved, signingSecret, 'v1');
+      await tx.set(col('entitlements'), id, reserved);
+      return { created: true, order: extOrder };
+    });
+    if (result.error) return { status: 409, body: { error: result.error } };
+
+    return {
+      status: result.created ? 201 : 200,
+      body: {
+        sandbox: envCfg.isSandbox,
+        environment: envCfg.environment,
+        order: toSafeOrderView(result.order),
+        extension: {
+          extensionOrderId: result.order.orderId,
+          targetLicenseId: id,
+          targetLicenseReference: parentEnt.licenseReference || null,
+          additionalCapacity: result.order.additionalCapacity,
+          effectiveCapacityBefore: result.order.effectiveCapacityBefore,
+          proposedEffectiveCapacity: result.order.proposedEffectiveCapacity,
+          electionAllowanceDelta: 0,
+        },
+        idempotentReplay: !result.created,
+      },
+    };
+  }
+
+  async function getLicenseCapacityHistory({ authUser, licenseId, limit = 50 }) {
+    if (!authUser?.uid) return { status: 401, body: { error: 'UNAUTHORIZED' } };
+    const id = String(licenseId || '').trim();
+    if (!id) return { status: 400, body: { error: 'LICENSE_ID_INVALID' } };
+    const [order, ent] = await Promise.all([
+      store.get(col('orders'), id),
+      store.get(col('entitlements'), id),
+    ]);
+    if (!order || !ent || !isLicenseOwnedBy({ order, entitlement: ent, authUser, envLabel: envCfg.environment })) {
+      return { status: 404, body: { error: 'LICENSE_NOT_FOUND' } };
+    }
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
+    const extDocs = await store.queryIndexed(col('capacity_extensions'), {
+      where: [['licenseId', '==', id]],
+      orderBy: [['createdAtMs', 'DESCENDING']],
+      limit: safeLimit,
+    });
+    const scoped = (extDocs || []).filter((e) => e && e.uid === authUser.uid && (e.environment || envCfg.environment) === envCfg.environment);
+    const baseCap = getBaseCapacity(ent);
+    const effective = getEffectiveCapacity(ent); // from the license, never from a history page
+    const capSummary = { baseCapacity: baseCap, additionalCapacity: effective - baseCap, effectiveCapacity: effective };
+    return {
+      status: 200,
+      body: {
+        sandbox: envCfg.isSandbox,
+        environment: envCfg.environment,
+        licenseId: id,
+        licenseReference: ent.licenseReference || null,
+        baseCapacity: capSummary.baseCapacity,
+        additionalCapacity: capSummary.additionalCapacity,
+        effectiveCapacity: capSummary.effectiveCapacity,
+        electionAllowance: 1,
+        extensions: scoped.map(toPublicExtensionView).filter(Boolean),
+      },
+    };
+  }
+
   return {
     environment: envCfg.environment,
     collectionPrefix: prefix,
+    getAdaptiveCapacityConfig,
+    quoteAdaptiveCapacity,
+    quoteLicenseExtension,
+    createCapacityExtensionIntent,
+    getLicenseCapacityHistory,
     createOrGetPurchaseIntent,
     listUserOrders,
     listUserLicenses,
