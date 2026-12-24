@@ -709,8 +709,9 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
     const edgeCountry = c.req.header('cf-ipcountry') || 'PH';
     const requestedCountry = c.req.query('country') || null;
     try {
+      const origin = (() => { try { return new URL(c.req.url).origin; } catch { return null; } })();
       const store = createFirestoreBillingStore(c.env);
-      const svc = createBillingService({ env: c.env, store });
+      const svc = createBillingService({ env: c.env, store, snapshotOrigin: origin });
       const res = await svc.quoteAdaptiveCapacity({ capacity, edgeCountry, requestedCountry });
       return c.json(res.body, res.status);
     } catch (err) {
@@ -727,8 +728,9 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
     const edgeCountry = c.req.header('cf-ipcountry') || 'PH';
     const requestedCountry = body?.country || null;
     try {
+      const origin = (() => { try { return new URL(c.req.url).origin; } catch { return null; } })();
       const store = createFirestoreBillingStore(c.env);
-      const svc = createBillingService({ env: c.env, store });
+      const svc = createBillingService({ env: c.env, store, snapshotOrigin: origin });
       const res = await svc.quoteLicenseExtension({
         authUser: c.get('billingCustomer'),
         licenseId: id,
@@ -752,8 +754,9 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
     const edgeCountry = c.req.header('cf-ipcountry') || 'PH';
     const requestedCountry = body?.country || null;
     try {
+      const origin = (() => { try { return new URL(c.req.url).origin; } catch { return null; } })();
       const store = createFirestoreBillingStore(c.env);
-      const svc = createBillingService({ env: c.env, store });
+      const svc = createBillingService({ env: c.env, store, snapshotOrigin: origin });
       const res = await svc.createCapacityExtensionIntent({
         authUser: c.get('billingCustomer'),
         licenseId: id,

@@ -269,3 +269,123 @@ export async function loadRegionalPrice(planId,country,options={}){
  }
  return regionalPrice(planId,country,fx,ppp,Date.now(),targetCurrency,{pppSourceUrl,pppErrorCode});
 }
+
+/**
+ * HS-ACL-001-HF02: Loads authoritative FX and PPP inputs for a country using the
+ * existing cached regional-pricing providers (open.er-api.com + IMF PPPEX).
+ * Never fabricates FX rates or PPP factors.
+ */
+export async function loadPricingInputsForCountry(country, options = {}) {
+  const cc = String(country || '').trim().toUpperCase();
+  if (!Object.hasOwn(markets, cc)) {
+    const err = new Error('BILLING_REGION_INVALID');
+    err.code = 'BILLING_REGION_INVALID';
+    throw err;
+  }
+  const targetCurrency = String(options.targetCurrency || DEFAULT_FALLBACK_PAYMENT_CURRENCY).trim().toUpperCase();
+  const displayCurrency = markets[cc];
+  const paymentCurrency = isPaddleSupportedCurrency(displayCurrency) ? displayCurrency : targetCurrency;
+  const nowMs = Number.isFinite(options.nowMs) ? Number(options.nowMs) : Date.now();
+  const fetchFx = options.fetchFx;
+  const fetchPpp = options.fetchPpp;
+
+  let fx;
+  if (typeof fetchFx === 'function') {
+    fx = await fetchFx(cc);
+  } else {
+    fx = await data(
+      'https://open.er-api.com/v6/latest/PHP',
+      FX_CACHE_TTL_MS,
+      FX_STALE_MAX_AGE_MS,
+      (d) => d?.result === 'success' && d.base_code === 'PHP' && Number.isFinite(d.time_last_update_unix) && Math.abs(Date.now() / 1000 - d.time_last_update_unix) <= 7 * 86400,
+      6000
+    );
+  }
+  if (fx?.result !== 'success' || fx.base_code !== 'PHP' || !Number.isFinite(fx.time_last_update_unix)) {
+    const err = new Error('BILLING_FX_UNAVAILABLE');
+    err.code = 'BILLING_FX_UNAVAILABLE';
+    throw err;
+  }
+  const fxFetchedAtMs = Number(fx.time_last_update_unix) * 1000;
+
+  const phpToDisplayRate = displayCurrency === 'PHP' ? 1 : fx.rates?.[displayCurrency];
+  if (!positive(phpToDisplayRate)) {
+    const err = new Error('BILLING_FX_UNAVAILABLE');
+    err.code = 'BILLING_FX_UNAVAILABLE';
+    throw err;
+  }
+
+  let displayToPaymentRate = 1;
+  if (displayCurrency !== paymentCurrency) {
+    const fallbackFx = buildFallbackFx(displayCurrency, fx, paymentCurrency);
+    if (!fallbackFx || !positive(fallbackFx.rate)) {
+      const err = new Error('BILLING_FX_UNAVAILABLE');
+      err.code = 'BILLING_FX_UNAVAILABLE';
+      throw err;
+    }
+    displayToPaymentRate = fallbackFx.rate;
+  }
+
+  let localPpp = null;
+  let phPpp = null;
+  let pppYear = null;
+  let pppFetchedAtMs = null;
+  let pppSourceUrl = null;
+
+  if (displayCurrency !== 'PHP') {
+    let ppp = null;
+    if (typeof fetchPpp === 'function') {
+      ppp = normalizePppPayload(await fetchPpp(cc));
+      if (ppp) pppSourceUrl = 'injected_ppp_provider';
+    } else {
+      const pppUrls = resolvePppCandidateUrls(options);
+      let pppErrorCode = null;
+      for (const url of pppUrls) {
+        try {
+          const raw = await data(url, PPP_CACHE_TTL_MS, PPP_STALE_MAX_AGE_MS, (d) => normalizePppPayload(d) !== null, url.includes('/sdmx/') ? 9000 : 13000);
+          ppp = normalizePppPayload(raw);
+          if (ppp) { pppSourceUrl = url; pppErrorCode = null; break; }
+        } catch (err) {
+          pppErrorCode = /^[A-Z][A-Z0-9_]{2,80}$/.test(err?.message || '') ? err.message : 'PPP_PROVIDER_UNAVAILABLE';
+          console.warn('[PRICING_PPP_SOURCE_FAILED]', JSON.stringify({ country: cc, currency: displayCurrency, url, pppErrorCode, upstreamStatus: Number.isInteger(err?.status) ? err.status : null }));
+        }
+      }
+    }
+    if (!ppp) {
+      const err = new Error('BILLING_PPP_UNAVAILABLE');
+      err.code = 'BILLING_PPP_UNAVAILABLE';
+      throw err;
+    }
+    const series = ppp?.values?.PPPEX;
+    const local = series?.[iso3[cc]];
+    const ph = series?.PHL;
+    const y = new Date(fxFetchedAtMs).getUTCFullYear();
+    const common = local && ph
+      ? Object.keys(local).filter((k) => /^\d{4}$/.test(k) && +k <= y && +k >= y - 3 && positive(local[k]) && positive(ph[k])).sort((a, b) => +b - +a)[0]
+      : null;
+    if (!common) {
+      const err = new Error('BILLING_PPP_UNAVAILABLE');
+      err.code = 'BILLING_PPP_UNAVAILABLE';
+      throw err;
+    }
+    localPpp = local[common];
+    phPpp = ph[common];
+    pppYear = common;
+    pppFetchedAtMs = nowMs;
+  }
+
+  return {
+    countryCode: cc,
+    displayCurrency,
+    paymentCurrency,
+    phpToDisplayRate: String(phpToDisplayRate),
+    displayToPaymentRate: String(displayToPaymentRate),
+    fxFetchedAtMs,
+    pppFetchedAtMs,
+    localPpp,
+    phPpp,
+    pppYear,
+    fxSource: 'open.er-api.com',
+    pppSourceUrl,
+  };
+}

@@ -61,7 +61,16 @@ import {
   recomputeEffectiveCapacity,
   toPublicExtensionView,
 } from './capacity-extension.js';
-import { applyExtension, reserveExtension } from './capacity-ledger.js';
+import { applyExtension, releaseReservation, reserveExtension } from './capacity-ledger.js';
+import {
+  buildPricingSnapshot,
+  PRICING_ALGORITHM_VERSION,
+  validatePricingSnapshot,
+} from './pricing-snapshot.js';
+import { loadPricingInputsForCountry } from './regional-pricing.js';
+
+// HS-ACL-001-HF02: Per-isolate single-flight coalescing for authoritative snapshot generation.
+const inflightSnapshotGenerations = new Map();
 
 export const HANDLED_WEBHOOK_EVENTS = Object.freeze(new Set([
   'transaction.created',
@@ -142,6 +151,9 @@ export function createBillingService({
   clock = () => Date.now(),
   logger = () => {},
   resolveCountryPrice = null, // Optional: async ({ countryCode, tier, order }) => { paymentCurrency, paymentAmountMinor }
+  pricingInputLoader = loadPricingInputsForCountry,
+  snapshotOrigin = null,
+  onSnapshotEvent = null,
 }) {
   const envCfg = validateEnvironmentTuple(env);
   if (!envCfg.ok) {
@@ -186,19 +198,12 @@ export function createBillingService({
     const institutionId = authUser.institutionId || authUser.uid;
     const nowMs = clock();
 
-    // Load active server-selected snapshot for countryCode via indexed query
-    const snapshots = await store.queryIndexed(col('pricing_snapshots'), {
-      where: [['countryCode', '==', countryCode]],
-      orderBy: [['publishedAtMs', 'DESCENDING']],
-      limit: 1,
-    });
-    const snapshot = snapshots[0];
-    if (!snapshot) {
-      return { status: 503, body: { error: 'SNAPSHOT_NOT_FOUND' } };
+    // Load or automatically bootstrap an authoritative server-selected snapshot for countryCode.
+    const snapRes = await resolveActiveSnapshotForCountry({ edgeCountry, requestedCountry });
+    if (!snapRes.ok) {
+      return { status: snapRes.status, body: { error: snapRes.error } };
     }
-    if (nowMs > Number(snapshot.expiresAtMs)) {
-      return { status: 503, body: { error: 'SNAPSHOT_EXPIRED' } };
-    }
+    const snapshot = snapRes.snapshot;
 
     let plan;
     let adaptiveQuote = null;
@@ -297,6 +302,11 @@ export function createBillingService({
         projectionVersion: 0,
         checkoutLeaseUntilMs: null,
         checkoutPendingSinceMs: null,
+        checkoutAttempts: 0,
+        checkoutNeverAttempted: true,
+        recoveryEligible: false,
+        recoveryAttempts: 0,
+        nextRecoveryAtMs: null,
         createdAtMs: nowMs,
         updatedAtMs: nowMs,
         createdAt: nowIso,
@@ -848,42 +858,9 @@ export function createBillingService({
         order.projectionVersion = Number(order.projectionVersion || 0) + 1;
         order.updatedAtMs = nowMs;
         order.updatedAt = nowIso;
-        await tx.set(col('orders'), orderId, order);
-
-        // ACL-001: Capacity extension orders NEVER create a second license.
-        // They record an immutable extension entry and recompute effectiveCapacity on the parent license.
-        if (order.orderType === 'capacity_extension' && order.targetLicenseId) {
-          const parentLicenseId = String(order.targetLicenseId);
-          const parentEnt = await tx.get(col('entitlements'), parentLicenseId);
-          let failure = null;
-          if (!parentEnt) failure = 'PARENT_LICENSE_MISSING';
-          else if (parentEnt.environment !== order.environment || parentEnt.uid !== order.uid) failure = 'PARENT_LICENSE_MISMATCH';
-          else {
-            const existingExt = await tx.get(col('capacity_extensions'), orderId);
-            const extRecord = buildCapacityExtensionRecord({
-              extensionOrder: order, parentEntitlement: parentEnt, existingExt, projected, providerTxId: txId, nowMs, nowIso,
-            });
-            let next = null;
-            try {
-              next = applyExtension(parentEnt, {
-                base: getBaseCapacity(parentEnt), extensionId: extRecord.extensionId, qty: extRecord.additionalCapacity,
-                status: extRecord.eligibilityStatus, canceled: projected.P_o === PAYMENT_STATES.CANCELED,
-              });
-            } catch (err) {
-              if (!err.code) throw err;
-              failure = err.code;
-            }
-            if (next) {
-              await tx.set(col('capacity_extensions'), extRecord.extensionId, extRecord);
-              const updatedParent = { ...parentEnt, ...next, electionAllowance: 1, capacityUpdatedAtMs: nowMs, capacityUpdatedAt: nowIso, updatedAtMs: nowMs, updatedAt: nowIso };
-              if (signingSecret) updatedParent.signature = await signEntitlement(updatedParent, signingSecret, 'v1');
-              await tx.set(col('entitlements'), parentLicenseId, updatedParent);
-            }
-          }
-          // The paid order is never dropped: a failure stays visible on it.
-          order.fulfillmentStatus = failure ? 'REVIEW_REQUIRED' : 'PROJECTED';
-          order.fulfillmentError = failure;
-          await tx.set(col('orders'), orderId, order);
+        if (order.orderType !== 'capacity_extension') await tx.set(col('orders'), orderId, order);
+        if (order.orderType === 'capacity_extension') {
+          await settleExtension(tx, { order, orderId, projected, providerTxId: txId, nowMs, nowIso });
         } else if (![PAYMENT_STATES.UNPAID, PAYMENT_STATES.PROCESSING, PAYMENT_STATES.CANCELED, PAYMENT_STATES.UNKNOWN].includes(projected.P_o)) {
           // Single canonical entitlement/license per initial license order: |Licenses(order)| <= 1
           const entitlement = buildFulfilledLicenseRecord({
@@ -920,6 +897,64 @@ export function createBillingService({
         projectionSkippedReason: versionCheck.apply ? null : versionCheck.reason,
         projected: versionCheck.apply ? projected : null,
       };
+    });
+  }
+
+  // Reads first, then writes. Shared by webhook projection and recovery.
+  async function settleExtension(tx, { order, orderId, projected, providerTxId, nowMs, nowIso }) {
+    const licenseId = String(order.targetLicenseId || '');
+    const license = licenseId ? await tx.get(col('entitlements'), licenseId) : null;
+    const previous = licenseId ? await tx.get(col('capacity_extensions'), orderId) : null;
+    let failure = null, record = null, change = null;
+    if (!license) failure = 'PARENT_LICENSE_MISSING';
+    else if (license.environment !== order.environment || license.uid !== order.uid) failure = 'PARENT_LICENSE_MISMATCH';
+    else {
+      try {
+        record = buildCapacityExtensionRecord({ extensionOrder: order, parentEntitlement: license, existingExt: previous, projected, providerTxId, nowMs, nowIso });
+        change = applyExtension(license, {
+          base: getBaseCapacity(license), previous, next: record,
+          status: record.eligibilityStatus, canceled: projected.P_o === PAYMENT_STATES.CANCELED,
+        });
+      } catch (err) {
+        if (!err.code) throw err;
+        failure = err.code;
+      }
+    }
+    const status = record?.eligibilityStatus;
+    // A pending projection over a settled record changes nothing.
+    const stale = status === 'pending' && previous?.contribution;
+    if (!stale) {
+      order.fulfillmentStatus = failure ? 'REVIEW_REQUIRED'
+        : status === 'eligible' ? 'FULFILLED'
+        : status === 'pending' ? (projected.P_o === PAYMENT_STATES.CANCELED ? 'CANCELLED' : 'AWAITING_PAYMENT')
+        : 'RESTRICTED';
+      order.fulfillmentError = failure;
+      order.recoveryEligible = order.fulfillmentStatus === 'REVIEW_REQUIRED';
+      if (order.recoveryEligible && order.nextRecoveryAtMs == null) order.nextRecoveryAtMs = nowMs;
+      if (!order.recoveryEligible) order.nextRecoveryAtMs = null;
+    }
+    await tx.set(col('orders'), orderId, order);
+    if (failure || stale) return order.fulfillmentStatus;
+    await tx.set(col('capacity_extensions'), record.extensionId, { ...record, contribution: change ? change.contribution : previous?.contribution || null });
+    if (change) {
+      const updated = { ...license, ...change.license, electionAllowance: 1, updatedAtMs: nowMs, updatedAt: nowIso };
+      if (signingSecret) updated.signature = await signEntitlement(updated, signingSecret, 'v1');
+      await tx.set(col('entitlements'), licenseId, updated);
+    }
+    return order.fulfillmentStatus;
+  }
+
+  // Re-settles from the stored financial state: no new provider event or payment needed.
+  async function recoverCapacityExtension(orderId) {
+    return store.runTransaction(async (tx) => {
+      const order = await tx.get(col('orders'), orderId);
+      if (!order || order.orderType !== 'capacity_extension' || order.environment !== envCfg.environment) return { ok: false };
+      const nowMs = Date.now();
+      const fulfillmentStatus = await settleExtension(tx, {
+        order, orderId, projected: { P_o: order.P_o, A_o: order.A_o, R_o: order.R_o },
+        providerTxId: order.paddleTransactionId, nowMs, nowIso: new Date(nowMs).toISOString(),
+      });
+      return { ok: true, fulfillmentStatus };
     });
   }
 
@@ -967,21 +1002,218 @@ export function createBillingService({
     });
   }
 
-  async function loadActiveSnapshotForCountry({ edgeCountry, requestedCountry = null }) {
+  function emitSnapshotEvent(event, details = {}) {
+    const payload = {
+      event,
+      environment: envCfg.environment,
+      algorithmVersion: PRICING_ALGORITHM_VERSION,
+      ...details,
+    };
+    try {
+      if (typeof onSnapshotEvent === 'function') onSnapshotEvent(payload);
+      else logger(payload);
+    } catch {}
+  }
+
+  async function resolveActiveSnapshotForCountry({
+    edgeCountry,
+    requestedCountry = null,
+    allowBootstrap = true,
+    correlationId = null,
+  }) {
+    const startedMs = clock();
+    const cid = correlationId || `${startedMs}-${Math.random().toString(36).slice(2, 10)}`;
     const rawCountry = envCfg.allowCountryOverride && requestedCountry
       ? String(requestedCountry).trim().toUpperCase()
       : String(edgeCountry || 'PH').trim().toUpperCase();
     const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'PH';
     const nowMs = clock();
-    const snapshots = await store.queryIndexed(col('pricing_snapshots'), {
-      where: [['countryCode', '==', countryCode]],
-      orderBy: [['publishedAtMs', 'DESCENDING']],
-      limit: 1,
-    });
-    const snapshot = snapshots[0];
-    if (!snapshot) return { ok: false, status: 503, error: 'SNAPSHOT_NOT_FOUND' };
-    if (nowMs > Number(snapshot.expiresAtMs)) return { ok: false, status: 503, error: 'SNAPSHOT_EXPIRED' };
-    return { ok: true, snapshot, countryCode, nowMs };
+
+    emitSnapshotEvent('SNAPSHOT_RESOLUTION_STARTED', { correlationId: cid, countryCode });
+
+    let existing = null;
+    try {
+      const snapshots = await store.queryIndexed(col('pricing_snapshots'), {
+        where: [['countryCode', '==', countryCode]],
+        orderBy: [['publishedAtMs', 'DESCENDING']],
+        limit: 1,
+      });
+      existing = snapshots[0] || null;
+    } catch (err) {
+      emitSnapshotEvent('SNAPSHOT_VALIDATION_FAILED', {
+        correlationId: cid,
+        countryCode,
+        outcome: 'query_failed',
+        failureCode: 'SNAPSHOT_QUERY_FAILED',
+        durationMs: Math.max(0, clock() - startedMs),
+      });
+      return { ok: false, status: 503, error: 'SNAPSHOT_QUERY_FAILED' };
+    }
+
+    if (existing) {
+      const check = validatePricingSnapshot(existing, {
+        expectedCountry: countryCode,
+        expectedEnvironment: envCfg.environment,
+        expectedAlgorithmVersion: PRICING_ALGORITHM_VERSION,
+        nowMs,
+      });
+      if (check.ok) {
+        emitSnapshotEvent('SNAPSHOT_CACHE_HIT', {
+          correlationId: cid,
+          countryCode,
+          currency: existing.displayCurrency,
+          snapshotId: existing.snapshotId,
+          outcome: 'reused',
+          durationMs: Math.max(0, clock() - startedMs),
+        });
+        return { ok: true, snapshot: existing, countryCode, nowMs, reused: true };
+      }
+      if (check.error === 'SNAPSHOT_ENVIRONMENT_MISMATCH') {
+        emitSnapshotEvent('SNAPSHOT_ENVIRONMENT_MISMATCH', {
+          correlationId: cid,
+          countryCode,
+          snapshotId: existing.snapshotId || null,
+          failureCode: check.error,
+          durationMs: Math.max(0, clock() - startedMs),
+        });
+        return { ok: false, status: 503, error: check.error };
+      }
+      if (check.error === 'SNAPSHOT_MALFORMED') {
+        emitSnapshotEvent('SNAPSHOT_VALIDATION_FAILED', {
+          correlationId: cid,
+          countryCode,
+          snapshotId: existing.snapshotId || null,
+          failureCode: check.error,
+          durationMs: Math.max(0, clock() - startedMs),
+        });
+        return { ok: false, status: 503, error: check.error };
+      }
+      if (check.error === 'SNAPSHOT_EXPIRED') {
+        emitSnapshotEvent('SNAPSHOT_EXPIRED', {
+          correlationId: cid,
+          countryCode,
+          snapshotId: existing.snapshotId || null,
+          failureCode: check.error,
+        });
+      }
+    } else {
+      emitSnapshotEvent('SNAPSHOT_NOT_FOUND', { correlationId: cid, countryCode });
+    }
+
+    if (!allowBootstrap || typeof pricingInputLoader !== 'function') {
+      return { ok: false, status: 503, error: existing ? 'SNAPSHOT_EXPIRED' : 'SNAPSHOT_NOT_FOUND' };
+    }
+
+    const coalesceKey = `${envCfg.environment}:${countryCode}:${PRICING_ALGORITHM_VERSION}`;
+    let pending = inflightSnapshotGenerations.get(coalesceKey);
+    if (!pending) {
+      pending = (async () => {
+        emitSnapshotEvent('SNAPSHOT_GENERATION_STARTED', { correlationId: cid, countryCode });
+        let inputs;
+        try {
+          inputs = await pricingInputLoader(countryCode, { env, origin: snapshotOrigin, nowMs });
+        } catch (err) {
+          const code = /^(BILLING_FX_UNAVAILABLE|BILLING_PPP_UNAVAILABLE|BILLING_REGION_INVALID|PRICING_PROVIDER_INVALID|PRICING_PROVIDER_UNAVAILABLE|PRICING_PROVIDER_UNEXPECTED_REDIRECT)$/.test(err?.code || err?.message || '')
+            ? (err.code || err.message)
+            : 'SNAPSHOT_GENERATION_FAILED';
+          emitSnapshotEvent('SNAPSHOT_GENERATION_FAILED', {
+            correlationId: cid,
+            countryCode,
+            failureCode: code,
+            durationMs: Math.max(0, clock() - startedMs),
+          });
+          return { ok: false, status: 503, error: code };
+        }
+
+        const fxBucket = Math.floor(Number(inputs?.fxFetchedAtMs || nowMs) / 3600000);
+        const snapshotId = `snap_${envCfg.environment}_${countryCode}_${PRICING_ALGORITHM_VERSION}_${fxBucket}`;
+
+        let built;
+        try {
+          built = buildPricingSnapshot({
+            snapshotId,
+            environment: envCfg.environment,
+            countryCode,
+            displayCurrency: inputs.displayCurrency,
+            paymentCurrency: inputs.paymentCurrency,
+            phpToDisplayRate: inputs.phpToDisplayRate,
+            displayToPaymentRate: inputs.displayToPaymentRate,
+            fxFetchedAtMs: inputs.fxFetchedAtMs,
+            pppFetchedAtMs: inputs.pppFetchedAtMs ?? null,
+            localPpp: inputs.localPpp ?? null,
+            phPpp: inputs.phPpp ?? null,
+            previousPhpToDisplayRate: existing && existing.displayCurrency === inputs.displayCurrency && existing.phpToDisplayRate
+              ? existing.phpToDisplayRate
+              : null,
+            source: 'on_demand_resolver',
+            nowMs,
+          });
+          emitSnapshotEvent('SNAPSHOT_GENERATION_SUCCEEDED', {
+            correlationId: cid,
+            countryCode,
+            currency: built.displayCurrency,
+            snapshotId: built.snapshotId,
+          });
+        } catch (err) {
+          const code = String(err?.message || '').startsWith('SNAPSHOT_') ? String(err.message).split(':')[0] : 'SNAPSHOT_GENERATION_FAILED';
+          emitSnapshotEvent('SNAPSHOT_GENERATION_FAILED', {
+            correlationId: cid,
+            countryCode,
+            failureCode: code,
+            durationMs: Math.max(0, clock() - startedMs),
+          });
+          return { ok: false, status: 503, error: code };
+        }
+
+        const postCheck = validatePricingSnapshot(built, {
+          expectedCountry: countryCode,
+          expectedEnvironment: envCfg.environment,
+          expectedAlgorithmVersion: PRICING_ALGORITHM_VERSION,
+          nowMs,
+        });
+        if (!postCheck.ok) {
+          emitSnapshotEvent('SNAPSHOT_VALIDATION_FAILED', {
+            correlationId: cid,
+            countryCode,
+            snapshotId: built.snapshotId,
+            failureCode: postCheck.error,
+          });
+          return { ok: false, status: 503, error: postCheck.error };
+        }
+
+        try {
+          await store.set(col('pricing_snapshots'), built.snapshotId, built, { merge: false });
+          emitSnapshotEvent('SNAPSHOT_PUBLICATION_SUCCEEDED', {
+            correlationId: cid,
+            countryCode,
+            currency: built.displayCurrency,
+            snapshotId: built.snapshotId,
+            outcome: 'generated_and_persisted',
+            durationMs: Math.max(0, clock() - startedMs),
+          });
+        } catch (err) {
+          emitSnapshotEvent('SNAPSHOT_PUBLICATION_FAILED', {
+            correlationId: cid,
+            countryCode,
+            snapshotId: built.snapshotId,
+            failureCode: 'SNAPSHOT_PUBLICATION_FAILED',
+            durationMs: Math.max(0, clock() - startedMs),
+          });
+          return { ok: false, status: 503, error: 'SNAPSHOT_PUBLICATION_FAILED' };
+        }
+
+        return { ok: true, snapshot: built, countryCode, nowMs, reused: false };
+      })().finally(() => {
+        inflightSnapshotGenerations.delete(coalesceKey);
+      });
+      inflightSnapshotGenerations.set(coalesceKey, pending);
+    }
+
+    return pending;
+  }
+
+  async function loadActiveSnapshotForCountry(args) {
+    return resolveActiveSnapshotForCountry(args);
   }
 
   async function quoteAdaptiveCapacity({ capacity, edgeCountry, requestedCountry = null }) {
@@ -1073,22 +1305,40 @@ export function createBillingService({
     const extOrderId = await computeExtensionIntentId({
       uid: authUser.uid,
       institutionId,
-      licenseId: id,
-      additionalCapacity: q.quote.additionalCapacity,
+      licenseId: '',
+      additionalCapacity: '',
       clientNonce,
     });
 
     const result = await store.runTransaction(async (tx) => {
       const existing = await tx.get(col('orders'), extOrderId);
-      if (existing) return { created: false, order: existing };
-      const license = await tx.get(col('entitlements'), id);
+      if (existing) {
+        if (existing.targetLicenseId !== id || existing.additionalCapacity !== q.quote.additionalCapacity) return { error: 'OPERATION_ID_CONFLICT' };
+        return { created: false, order: existing };
+      }
+      // Re-read inside the transaction: the license may have changed since the quote.
+      const order = await tx.get(col('orders'), id);
+      let license = await tx.get(col('entitlements'), id);
+      if (!order || !license || !isLicenseOwnedBy({ order, entitlement: license, authUser, envLabel: envCfg.environment })) return { error: 'LICENSE_NOT_FOUND' };
+      const fresh = evaluateLicenseExtensionEligibility({ order, entitlement: license, envLabel: envCfg.environment });
+      if (!fresh.eligible) return { error: fresh.code };
+      if (fresh.currentEffectiveCapacity !== q.quote.currentEffectiveCapacity) return { error: 'QUOTE_STALE' };
+      const heldId = license.pendingExtension?.orderId;
+      const held = heldId ? await tx.get(col('orders'), heldId) : null;
+      let abandoned = null;
       let reservation;
       try {
+        // Release only if checkout was never attempted and the quote has lapsed.
+        if (held && !held.paddleTransactionId && !held.checkoutLeaseUntilMs && !held.checkoutPendingSinceMs && held.P_o === PAYMENT_STATES.UNPAID && held.R_o === REVIEW_STATES.NONE && snapRes.nowMs > Number(held.quoteExpiresAtMs)) {
+          license = { ...license, ...releaseReservation(license, { base: getBaseCapacity(license), orderId: heldId }) };
+          abandoned = { ...held, orderStatus: ORDER_STATES.EXPIRED, status: 'expired', updatedAtMs: snapRes.nowMs };
+        }
         reservation = reserveExtension(license, { base: getBaseCapacity(license), orderId: extOrderId, qty: q.quote.additionalCapacity });
       } catch (err) {
         if (!err.code) throw err;
         return { error: err.code };
       }
+      if (abandoned) await tx.set(col('orders'), heldId, abandoned);
       const nowMs = snapRes.nowMs;
       const nowIso = new Date(nowMs).toISOString();
       const quoteExpiresAtMs = nowMs + DEFAULT_QUOTE_TTL_MS;
@@ -1217,10 +1467,12 @@ export function createBillingService({
     environment: envCfg.environment,
     collectionPrefix: prefix,
     getAdaptiveCapacityConfig,
+    resolveActiveSnapshotForCountry,
     quoteAdaptiveCapacity,
     quoteLicenseExtension,
     createCapacityExtensionIntent,
     getLicenseCapacityHistory,
+    recoverCapacityExtension,
     createOrGetPurchaseIntent,
     listUserOrders,
     listUserLicenses,

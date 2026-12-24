@@ -132,6 +132,7 @@ export function checkFxProviderDisagreement(primaryRate, secondaryRate, maxRelat
  */
 export function buildPricingSnapshot({
   snapshotId,
+  environment = null,
   countryCode,
   displayCurrency,
   paymentCurrency,
@@ -241,6 +242,7 @@ export function buildPricingSnapshot({
 
   return Object.freeze({
     snapshotId: String(snapshotId),
+    ...(environment ? { environment: String(environment) } : {}),
     countryCode: cc,
     algorithmVersion: PRICING_ALGORITHM_VERSION,
     roundingRule: 'retail_9_ending_within_5pct_monotonic_bigint',
@@ -257,4 +259,72 @@ export function buildPricingSnapshot({
     expiresAtMs: nowMs + maxFxAgeMs,
     tiers: Object.freeze(tiers),
   });
+}
+
+/**
+ * HS-ACL-001-HF02: Validates an authoritative pricing snapshot before reuse.
+ * Distinguishes missing, environment mismatch, incompatible algorithm/country,
+ * expired, and malformed snapshots instead of collapsing everything into SNAPSHOT_NOT_FOUND.
+ */
+export function validatePricingSnapshot(
+  snapshot,
+  {
+    expectedCountry = null,
+    expectedEnvironment = null,
+    expectedAlgorithmVersion = PRICING_ALGORITHM_VERSION,
+    nowMs = Date.now(),
+  } = {}
+) {
+  if (!snapshot || typeof snapshot !== 'object') {
+    return { ok: false, error: 'SNAPSHOT_NOT_FOUND' };
+  }
+  if (expectedEnvironment && snapshot.environment && String(snapshot.environment) !== String(expectedEnvironment)) {
+    return { ok: false, error: 'SNAPSHOT_ENVIRONMENT_MISMATCH' };
+  }
+  const id = String(snapshot.snapshotId || '').trim();
+  const cc = String(snapshot.countryCode || '').trim().toUpperCase();
+  if (!id || !/^[A-Z]{2}$/.test(cc)) {
+    return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+  }
+  if (expectedCountry && cc !== String(expectedCountry).trim().toUpperCase()) {
+    return { ok: false, error: 'SNAPSHOT_INCOMPATIBLE' };
+  }
+  if (expectedAlgorithmVersion && snapshot.algorithmVersion !== expectedAlgorithmVersion) {
+    return { ok: false, error: 'SNAPSHOT_INCOMPATIBLE' };
+  }
+  const pubMs = Number(snapshot.publishedAtMs);
+  const expMs = Number(snapshot.expiresAtMs);
+  if (!Number.isFinite(pubMs) || !Number.isFinite(expMs) || expMs <= pubMs) {
+    return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+  }
+  if (!normalizeCurrency(snapshot.displayCurrency) || !normalizeCurrency(snapshot.paymentCurrency)) {
+    return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+  }
+  if (!isPaddleSupportedCurrency(snapshot.paymentCurrency)) {
+    return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+  }
+  if (!Array.isArray(snapshot.tiers) || snapshot.tiers.length < 4) {
+    return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+  }
+  let prevDisplay = 0n;
+  let prevPayment = 0n;
+  for (let i = 0; i < 4; i++) {
+    const t = snapshot.tiers[i];
+    if (!t || typeof t !== 'object') return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+    try {
+      const dm = BigInt(String(t.displayAmountMinor ?? ''));
+      const pm = BigInt(String(t.paymentAmountMinor ?? ''));
+      if (dm <= 0n || pm <= 0n || dm <= prevDisplay || pm <= prevPayment) {
+        return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+      }
+      prevDisplay = dm;
+      prevPayment = pm;
+    } catch {
+      return { ok: false, error: 'SNAPSHOT_MALFORMED' };
+    }
+  }
+  if (nowMs > expMs) {
+    return { ok: false, error: 'SNAPSHOT_EXPIRED' };
+  }
+  return { ok: true };
 }
