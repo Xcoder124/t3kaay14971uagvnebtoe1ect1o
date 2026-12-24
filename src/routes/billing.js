@@ -18,6 +18,7 @@ import { billingContext, createFirestoreBillingStore } from '../lib/billing-fire
 import { DISPATCH_STATES, dispatchInboxEvent } from '../lib/billing-queue.js';
 import { createBillingService, HANDLED_WEBHOOK_EVENTS } from '../lib/billing-service.js';
 import { getAccountLicense, listAccountLicenses, toPublicLicenseView } from '../lib/license-fulfillment.js';
+import { getAdaptiveCapacityConfig } from '../lib/adaptive-pricing.js';
 import { bindEntitlementAtomic, createPricingSnapshotCache, getEntitlementSigningConfig } from '../lib/entitlement-guard.js';
 import {
   billingConfig,
@@ -687,6 +688,96 @@ export function registerBillingRoutes(app, { cachePricing = true } = {}) {
         authUser: c.get('billingCustomer'),
         envLabel: resolveEnvLabel(c.env),
         limit: Number(c.req.query('limit') || 25),
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  // ACL-001: Adaptive Capacity Licensing endpoints (strict server-authoritative pricing & ownership)
+  app.get('/api/billing/capacity/config', preAuthIpLimit(30), customer, (c) => {
+    return c.json({
+      sandbox: resolveEnvLabel(c.env) === 'sandbox',
+      environment: resolveEnvLabel(c.env),
+      ...getAdaptiveCapacityConfig(),
+    });
+  });
+
+  app.get('/api/billing/capacity/quote', preAuthIpLimit(30), customer, accountLimit('capacity_quote', 20), async (c) => {
+    const capacity = Number(c.req.query('capacity'));
+    const edgeCountry = c.req.header('cf-ipcountry') || 'PH';
+    const requestedCountry = c.req.query('country') || null;
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const svc = createBillingService({ env: c.env, store });
+      const res = await svc.quoteAdaptiveCapacity({ capacity, edgeCountry, requestedCountry });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  app.post('/api/billing/licenses/:id/extensions/quote', preAuthIpLimit(20), customer, accountLimit('ext_quote', 20), async (c) => {
+    const id = c.req.param('id');
+    if (!isOrderId(id)) return errorResponse(c, 'LICENSE_NOT_FOUND', 404);
+    let body;
+    try { body = await jsonLimited(c); } catch (err) { return respondErr(c, err); }
+    const additionalCapacity = Number(body?.additionalCapacity);
+    const edgeCountry = c.req.header('cf-ipcountry') || 'PH';
+    const requestedCountry = body?.country || null;
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const svc = createBillingService({ env: c.env, store });
+      const res = await svc.quoteLicenseExtension({
+        authUser: c.get('billingCustomer'),
+        licenseId: id,
+        additionalCapacity,
+        edgeCountry,
+        requestedCountry,
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  app.post('/api/billing/licenses/:id/extensions', preAuthIpLimit(20), customer, accountLimit('ext_create', 10), async (c) => {
+    const id = c.req.param('id');
+    if (!isOrderId(id)) return errorResponse(c, 'LICENSE_NOT_FOUND', 404);
+    let body;
+    try { body = await jsonLimited(c); } catch (err) { return respondErr(c, err); }
+    const additionalCapacity = Number(body?.additionalCapacity);
+    const clientNonce = String(body?.clientNonce || body?.idempotencyKey || 'default').trim().slice(0, 80);
+    const edgeCountry = c.req.header('cf-ipcountry') || 'PH';
+    const requestedCountry = body?.country || null;
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const svc = createBillingService({ env: c.env, store });
+      const res = await svc.createCapacityExtensionIntent({
+        authUser: c.get('billingCustomer'),
+        licenseId: id,
+        additionalCapacity,
+        edgeCountry,
+        requestedCountry,
+        clientNonce,
+      });
+      return c.json(res.body, res.status);
+    } catch (err) {
+      return respondErr(c, err);
+    }
+  });
+
+  app.get('/api/billing/licenses/:id/extensions', preAuthIpLimit(30), customer, accountLimit('ext_history', 30), async (c) => {
+    const id = c.req.param('id');
+    if (!isOrderId(id)) return errorResponse(c, 'LICENSE_NOT_FOUND', 404);
+    try {
+      const store = createFirestoreBillingStore(c.env);
+      const svc = createBillingService({ env: c.env, store });
+      const res = await svc.getLicenseCapacityHistory({
+        authUser: c.get('billingCustomer'),
+        licenseId: id,
+        limit: Number(c.req.query('limit') || 50),
       });
       return c.json(res.body, res.status);
     } catch (err) {
